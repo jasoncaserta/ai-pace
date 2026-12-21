@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import AIPace
 
@@ -168,5 +169,35 @@ struct ClaudeProbeTests {
         let refreshCalls = await state.refreshCalls
         #expect(usageTokens == ["old-token", "new-token"])
         #expect(refreshCalls == 1)
+    }
+
+    @Test
+    func usageBackoffHonorsRetryAfter() {
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_000))
+        let backoff = ClaudeUsageBackoff(now: { clock.withLock { $0 } })
+
+        #expect(backoff.blockedMessage() == nil)
+
+        backoff.record(retryAfter: "549")
+        let retryTime = Date(timeIntervalSince1970: 1_549).formatted(date: .omitted, time: .shortened)
+        #expect(backoff.blockedMessage() == "Claude usage endpoint returned HTTP 429. Retrying at \(retryTime).")
+
+        clock.withLock { $0 = $0.addingTimeInterval(548) }
+        #expect(backoff.blockedMessage() != nil)
+
+        clock.withLock { $0 = $0.addingTimeInterval(2) }
+        #expect(backoff.blockedMessage() == nil)
+    }
+
+    @Test
+    func usageBackoffDefaultsWhenRetryAfterMissing() {
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_000))
+        let backoff = ClaudeUsageBackoff(now: { clock.withLock { $0 } })
+
+        backoff.record(retryAfter: nil)
+        clock.withLock { $0 = $0.addingTimeInterval(299) }
+        #expect(backoff.blockedMessage() != nil)
+        clock.withLock { $0 = $0.addingTimeInterval(2) }
+        #expect(backoff.blockedMessage() == nil)
     }
 }

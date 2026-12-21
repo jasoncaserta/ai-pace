@@ -839,7 +839,7 @@ private struct AgentStatusRow: View {
                     .foregroundStyle(statusColor)
             }
 
-            if let message = status.message, case .error = status.availability {
+            if let message = displayedMessage {
                 Text(message)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -854,6 +854,19 @@ private struct AgentStatusRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var displayedMessage: String? {
+        guard let message = status.message else { return nil }
+        switch status.availability {
+        case .error:
+            return message
+        case .rateLimited:
+            // Surface when the backoff will let the next request through.
+            return message.range(of: "Retrying at ").map { String(message[$0.lowerBound...]) }
+        default:
+            return nil
+        }
     }
 
     private var statusColor: Color {

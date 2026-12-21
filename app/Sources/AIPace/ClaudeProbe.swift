@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
@@ -142,7 +143,13 @@ struct ClaudeProbe: Sendable {
         return updated
     }
 
+    static let usageBackoff = ClaudeUsageBackoff()
+
     static func liveFetchUsage(with accessToken: String) async throws -> ClaudeUsageResponse {
+        if let message = usageBackoff.blockedMessage() {
+            throw ProcessRunnerError.invalidResponse(message)
+        }
+
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.httpMethod = "GET"
         request.timeoutInterval = 20
@@ -163,6 +170,11 @@ struct ClaudeProbe: Sendable {
                 return try JSONDecoder().decode(ClaudeUsageResponse.self, from: data)
             case 401, 403:
                 throw ProcessRunnerError.invalidResponse("Claude authentication failed.")
+            case 429:
+                usageBackoff.record(retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+                throw ProcessRunnerError.invalidResponse(
+                    usageBackoff.blockedMessage() ?? "Claude usage endpoint returned HTTP 429."
+                )
             default:
                 throw ProcessRunnerError.invalidResponse("Claude usage endpoint returned HTTP \(http.statusCode).")
             }
@@ -214,6 +226,36 @@ struct ClaudeProbe: Sendable {
             return false
         }
         return message == "Claude authentication failed."
+    }
+}
+
+/// Honors the usage endpoint's Retry-After so polling doesn't re-trigger a lockout as it ends.
+final class ClaudeUsageBackoff: Sendable {
+    private static let defaultDelay: TimeInterval = 5 * 60
+    private let blockedUntil = OSAllocatedUnfairLock<Date?>(initialState: nil)
+    private let now: @Sendable () -> Date
+
+    init(now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
+    }
+
+    func record(retryAfter header: String?) {
+        let delay = header
+            .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+            .flatMap { $0 > 0 ? $0 : nil } ?? Self.defaultDelay
+        let until = now().addingTimeInterval(delay)
+        blockedUntil.withLock { $0 = until }
+    }
+
+    func blockedMessage() -> String? {
+        let current = now()
+        return blockedUntil.withLock { until -> String? in
+            guard let until, current < until else {
+                return nil
+            }
+            let time = until.formatted(date: .omitted, time: .shortened)
+            return "Claude usage endpoint returned HTTP 429. Retrying at \(time)."
+        }
     }
 }
 
