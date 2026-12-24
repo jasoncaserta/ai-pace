@@ -16,6 +16,7 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ### Fixed
 - Refreshing the Claude login no longer deletes it from Keychain
+- A provider command that times out now says so instead of "Process exited with status 9"
 
 ## [1.1.2] - 2026-04-25
 

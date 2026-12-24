@@ -76,7 +76,7 @@ struct ProcessRunnerTests {
     @Test
     func runSyncKillsProcessThatIgnoresTermination() {
         let start = Date()
-        #expect(throws: ProcessRunnerError.self) {
+        let error = #expect(throws: ProcessRunnerError.self) {
             try ProcessRunner.runSync(
                 executable: "/bin/sh",
                 arguments: ["-c", "trap '' TERM INT; sleep 15; sleep 15"],
@@ -85,6 +85,7 @@ struct ProcessRunnerTests {
                 currentDirectory: nil
             )
         }
+        #expect(error?.localizedDescription == "sh took too long to respond. Check your network connection.")
         #expect(Date().timeIntervalSince(start) < 10)
     }
 
