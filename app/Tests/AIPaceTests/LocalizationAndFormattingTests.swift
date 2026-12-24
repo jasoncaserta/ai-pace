@@ -4,9 +4,11 @@ import Testing
 
 struct LocalizationAndFormattingTests {
     @Test
-    func antigravityUsesTerminalIconColorWithDarkText() {
-        #expect(AppColorHex.string(from: AppTheme.defaultTheme.antigravityAccent) == "#D7AFFF")
-        #expect(AppColorHex.textColor(on: AppTheme.defaultTheme.antigravityAccent) != .white)
+    func defaultColorsMatchTheMenuBarWithWhiteText() {
+        #expect(AppColorHex.string(from: AppTheme.defaultTheme.claudeAccent) == "#D2703C")
+        #expect(AppColorHex.string(from: AppTheme.defaultTheme.codexAccent) == "#596DDB")
+        #expect(AppColorHex.string(from: AppTheme.defaultTheme.antigravityAccent) == "#9C6BD3")
+        #expect(AppColorHex.textColor(on: AppTheme.defaultTheme.antigravityAccent) == .white)
         for theme in AppTheme.all {
             #expect(AppColorHex.textColor(on: theme.claudeAccent) == .white)
             #expect(AppColorHex.textColor(on: theme.codexAccent) == .white)

@@ -400,16 +400,12 @@ private struct UsageBar: View {
                     let clamped = min(max(pct, 0), 100)
                     let displayPct = mode == .remaining ? (100 - clamped) : clamped
                     Capsule()
-                        .fill(accent.opacity(barOpacity(for: clamped)))
+                        .fill(accent)
                         .frame(width: displayPct <= 0 ? 0 : max(2, geo.size.width * displayPct / 100))
                 }
             }
         }
         .frame(height: 5)
-    }
-
-    private func barOpacity(for pct: Double) -> Double {
-        colorScheme == .dark ? (pct > 80 ? 1.0 : pct > 60 ? 0.85 : 0.75) : 1.0
     }
 }
 

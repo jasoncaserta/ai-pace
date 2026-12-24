@@ -115,17 +115,16 @@ struct StatusItemLabelView: View {
         let fill: Color
 
         init(provider: ProviderKind, accent: Color) {
-            let standard: (accent: Color, container: String, track: String, fill: String) = switch provider {
-            case .claude: (AppTheme.defaultTheme.claudeAccent, "#D2703C", "#51301F", "#FFD0A3")
-            case .codex: (AppTheme.defaultTheme.codexAccent, "#596DDB", "#25316B", "#C7D1FF")
-            case .antigravity: (AppTheme.defaultTheme.antigravityAccent, "#9C6BD3", "#49326A", "#E7CFFF")
+            let standard: (accent: Color, track: String, fill: String) = switch provider {
+            case .claude: (AppTheme.defaultTheme.claudeAccent, "#51301F", "#FFD0A3")
+            case .codex: (AppTheme.defaultTheme.codexAccent, "#25316B", "#C7D1FF")
+            case .antigravity: (AppTheme.defaultTheme.antigravityAccent, "#49326A", "#E7CFFF")
             }
+            container = accent
             if accent == standard.accent {
-                container = AppColorHex.color(from: standard.container) ?? accent
                 track = AppColorHex.color(from: standard.track) ?? .black
                 fill = AppColorHex.color(from: standard.fill) ?? .white
             } else {
-                container = accent
                 track = accent.opacity(0.45)
                 fill = accent.opacity(0.32)
             }
