@@ -22,6 +22,20 @@ struct ModelsTests {
     }
 
     @Test
+    func elapsedPercentageCoversBothWindowsAndStaysInRange() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func elapsed(_ kind: UsageWindowKind, hoursLeft: Double) -> Double {
+            makeWindow(kind, used: 10, resetsAt: now.addingTimeInterval(hoursLeft * 3600)).elapsedPercentage(now: now) ?? -1
+        }
+
+        #expect(abs(elapsed(.fiveHour, hoursLeft: 1) - 80) < 0.001)
+        #expect(abs(elapsed(.weekly, hoursLeft: 42) - 75) < 0.001)
+        #expect(elapsed(.fiveHour, hoursLeft: 6) == 0)
+        #expect(elapsed(.fiveHour, hoursLeft: -1) == 100)
+        #expect(UsageWindow.placeholder(.weekly).elapsedPercentage(now: now) == nil)
+    }
+
+    @Test
     func usageWindowKeyBuildsStableStorageKey() {
         let key = UsageWindowKey(provider: .codex, kind: .weekly)
 

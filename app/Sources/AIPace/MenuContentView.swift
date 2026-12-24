@@ -334,7 +334,7 @@ private struct UsageRow: View {
             }
 
             // Bottom tier: full-width bar
-            UsageBar(percentage: window.usedPercentage, accent: accent, mode: popoverMode)
+            UsageBar(percentage: window.usedPercentage, pace: window.elapsedPercentage(), accent: accent, mode: popoverMode)
                 .padding(.leading, barLeadingInset)
         }
     }
@@ -387,6 +387,7 @@ private struct FlashingDot: View {
 
 private struct UsageBar: View {
     let percentage: Double?
+    let pace: Double?
     let accent: Color
     let mode: PopoverDisplayMode
     @Environment(\.colorScheme) private var colorScheme
@@ -402,6 +403,15 @@ private struct UsageBar: View {
                     Capsule()
                         .fill(accent)
                         .frame(width: displayPct <= 0 ? 0 : max(2, geo.size.width * displayPct / 100))
+                    if let pace {
+                        // Where even usage would be by now.
+                        let displayPace = mode == .remaining ? (100 - pace) : pace
+                        Capsule()
+                            .fill(Color.primary)
+                            .frame(width: 2, height: 11)
+                            .frame(height: 5) // sticks out without making the bar taller
+                            .offset(x: (geo.size.width - 2) * displayPace / 100)
+                    }
                 }
             }
         }
