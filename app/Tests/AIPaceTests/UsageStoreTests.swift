@@ -95,6 +95,17 @@ struct UsageStoreTests {
 
     @Test
     @MainActor
+    func warningKeepsProviderVisibleWithoutUsage() {
+        let store = UsageStore(startRefreshLoop: false)
+        store.claude = makeSnapshot(.claude, fiveHourMessage: "HTTP 500")
+        #expect(!store.visibleSnapshots.contains { $0.provider == .claude })
+
+        store.claude.warning = "Not saved"
+        #expect(store.visibleSnapshots.contains { $0.provider == .claude })
+    }
+
+    @Test
+    @MainActor
     func refreshPreservesFirstTransientClaudeAuthFailureOnly() async {
         let suiteName = UUID().uuidString
         let defaults = UserDefaults(suiteName: suiteName)!

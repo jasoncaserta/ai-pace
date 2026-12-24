@@ -330,6 +330,8 @@ private struct UsageRow: View {
                         Text(loc.displayMessage(window.message))
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .help(loc.displayMessage(window.message))
                     }
                 }
                 .frame(minWidth: popoverMode == .remaining ? 72 : 36, alignment: .trailing)

@@ -227,26 +227,25 @@ struct ClaudeProbeTests {
     func failedKeychainSaveIsReportedAndRetried() async throws {
         final class Keychain: @unchecked Sendable {
             var fails = true
-            var saved: ClaudeCredentialResult?
+            var stored = ClaudeCredentialResult(
+                oauth: ClaudeOAuthCredentials(accessToken: "old", refreshToken: "old-refresh", expiresAt: 0, subscriptionType: nil),
+                source: .keychain,
+                fullData: [:]
+            )
         }
 
         let homeDirectory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: homeDirectory) }
         let keychain = Keychain()
-        let stored = ClaudeCredentialResult(
-            oauth: ClaudeOAuthCredentials(accessToken: "old", refreshToken: "old-refresh", expiresAt: 0, subscriptionType: nil),
-            source: .keychain,
-            fullData: [:]
-        )
         let loader = ClaudeCredentialLoader(
             homeDirectory: homeDirectory,
             environment: [:],
-            keychainLoadOverride: .success(stored),
+            keychainLoadOverride: .success(keychain.stored),
             keychainSaveOverride: { result in
                 if keychain.fails {
                     throw ProcessRunnerError.terminated(1, "failed to save \(result.oauth.accessToken)")
                 }
-                keychain.saved = result
+                keychain.stored = result
             }
         )
         let refreshes = ProbeCounter()
@@ -257,16 +256,64 @@ struct ClaudeProbeTests {
         #expect(failed.fiveHour.usedPercentage == 30)
         #expect(failed.warning == ClaudeCredentialSaveError.keychain.localizedDescription)
         #expect(failed.warning?.contains("renewed-1") == false)
+        #expect(loader.loadCredentials()?.oauth.refreshToken == "old-refresh")
 
         keychain.fails = false
         #expect(await probe.fetch().warning == nil)
         #expect(await refreshes.value() == 1)
-        let saved = try #require(keychain.saved)
-        let freshLoader = ClaudeCredentialLoader(homeDirectory: homeDirectory, environment: [:], keychainLoadOverride: .success(saved))
+        let freshLoader = ClaudeCredentialLoader(homeDirectory: homeDirectory, environment: [:], keychainLoadOverride: .success(keychain.stored))
         #expect(freshLoader.loadCredentials()?.oauth.refreshToken == "renewed-1-refresh")
     }
 
-    private func makeRenewingProbe(loader: ClaudeCredentialLoader, homeDirectory: URL, refreshes: ProbeCounter) -> ClaudeProbe {
+    @Test
+    func saveWarningStaysWhileStoredLoginCannotBeRead() async throws {
+        let homeDirectory = try makeTemporaryDirectory()
+        let claudeDirectory = homeDirectory.appendingPathComponent(".claude")
+        defer {
+            try? setWritable(true, claudeDirectory)
+            try? FileManager.default.removeItem(at: homeDirectory)
+        }
+        try writeLogin("old", expired: true, in: claudeDirectory)
+        let loader = ClaudeCredentialLoader(homeDirectory: homeDirectory, environment: [:], keychainLoadOverride: .success(nil))
+        let probe = makeRenewingProbe(loader: loader, homeDirectory: homeDirectory, refreshes: ProbeCounter())
+        try setWritable(false, claudeDirectory)
+        _ = await probe.fetch()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: claudeDirectory.path)
+        let unreadable = await probe.fetch()
+
+        #expect(unreadable.fiveHour.usedPercentage == nil)
+        #expect(unreadable.warning == ClaudeCredentialSaveError.file.localizedDescription)
+
+        try setWritable(true, claudeDirectory)
+        #expect(await probe.fetch().warning == nil)
+        #expect(loader.loadCredentials()?.oauth.accessToken == "renewed-1")
+    }
+
+    @Test
+    func loginChangedDuringRenewalIsNotOverwritten() async throws {
+        let homeDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: homeDirectory) }
+        let claudeDirectory = homeDirectory.appendingPathComponent(".claude")
+        try writeLogin("old", expired: true, in: claudeDirectory)
+        let loader = ClaudeCredentialLoader(homeDirectory: homeDirectory, environment: [:], keychainLoadOverride: .success(nil))
+        let probe = makeRenewingProbe(loader: loader, homeDirectory: homeDirectory, refreshes: ProbeCounter()) {
+            try writeLogin("new", expired: false, in: claudeDirectory)
+        }
+
+        let snapshot = await probe.fetch()
+
+        #expect(snapshot.fiveHour.usedPercentage == 30)
+        #expect(snapshot.warning == nil)
+        #expect(loader.loadCredentials()?.oauth.accessToken == "new")
+    }
+
+    private func makeRenewingProbe(
+        loader: ClaudeCredentialLoader,
+        homeDirectory: URL,
+        refreshes: ProbeCounter,
+        duringRenewal: @escaping @Sendable () throws -> Void = {}
+    ) -> ClaudeProbe {
         ClaudeProbe(
             credentialLoader: loader,
             accountInfoResolver: ClaudeAccountInfoResolver(configURL: homeDirectory.appendingPathComponent(".missing")),
@@ -274,6 +321,7 @@ struct ClaudeProbeTests {
                 fetchStatus: { ClaudeAuthStatus(loggedIn: nil) },
                 refreshToken: { credentials in
                     await refreshes.increment()
+                    try duringRenewal()
                     let token = await "renewed-\(refreshes.value())"
                     var updated = credentials
                     updated.oauth.accessToken = token

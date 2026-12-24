@@ -34,7 +34,7 @@ enum ClaudeCredentialSaveError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         let destination = self == .file ? "~/.claude/.credentials.json" : "Keychain"
-        return "Couldn't save the renewed Claude login to \(destination). AIPace will keep trying. If you quit first, you may need to log in again."
+        return "Couldn't save the renewed Claude login to \(destination). AIPace will try again at the next refresh. If you quit first, you may need to log in again."
     }
 }
 
@@ -42,6 +42,10 @@ struct ClaudeCredentialResult: @unchecked Sendable {
     var oauth: ClaudeOAuthCredentials
     let source: ClaudeCredentialSource
     var fullData: [String: Any]
+
+    func hasSameTokens(as other: ClaudeCredentialResult) -> Bool {
+        oauth.accessToken == other.oauth.accessToken && oauth.refreshToken == other.oauth.refreshToken
+    }
 }
 
 struct ClaudeCredentialResolution {
@@ -53,7 +57,7 @@ struct ClaudeCredentialLoader {
     private let homeDirectory: URL
     private let environment: [String: String]
     private let keychainService: String
-    private let keychainLoadOverride: Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>?
+    private let keychainLoadOverride: @Sendable () -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>?
     private let keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)?
     private static let refreshBufferMs: Double = 5 * 60 * 1000
 
@@ -61,7 +65,7 @@ struct ClaudeCredentialLoader {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         keychainService: String = "Claude Code-credentials",
-        keychainLoadOverride: Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>? = nil,
+        keychainLoadOverride: @autoclosure @escaping @Sendable () -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>? = nil,
         keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)? = nil
     ) {
         self.homeDirectory = homeDirectory
@@ -142,8 +146,8 @@ struct ClaudeCredentialLoader {
     }
 
     private func loadFromKeychain() -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue> {
-        if let keychainLoadOverride {
-            return keychainLoadOverride
+        if let result = keychainLoadOverride() {
+            return result
         }
 
         do {
