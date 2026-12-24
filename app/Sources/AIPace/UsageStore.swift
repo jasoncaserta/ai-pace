@@ -34,6 +34,7 @@ final class UsageStore: ObservableObject {
     private var screenObservers: Set<AnyCancellable> = []
     private var screensAreAsleep = false
     private var skippedRefresh = false
+    private let wakeRefreshDelay: Duration
     private var preservedFailureCounts: [ProviderKind: Int] = [:]
     private let refreshNotificationDefaultsKey = "refreshNotificationKeys"
     private let autoRefreshIntervalDefaultsKey = "autoRefreshInterval"
@@ -47,6 +48,7 @@ final class UsageStore: ObservableObject {
         launchAtStartupManager: any LaunchAtStartupManaging = LaunchAtStartupManager(),
         userDefaults: UserDefaults = .standard,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        wakeRefreshDelay: Duration = .seconds(5),
         startRefreshLoop: Bool = true
     ) {
         self.claudeProbe = claudeProbe
@@ -55,6 +57,7 @@ final class UsageStore: ObservableObject {
         self.notificationManager = notificationManager
         self.launchAtStartupManager = launchAtStartupManager
         self.userDefaults = userDefaults
+        self.wakeRefreshDelay = wakeRefreshDelay
         refreshNotificationKeys = Set(userDefaults.stringArray(forKey: refreshNotificationDefaultsKey) ?? [])
         let storedInterval = userDefaults.object(forKey: autoRefreshIntervalDefaultsKey) as? Int
         autoRefreshInterval = storedInterval.flatMap(AutoRefreshInterval.init(rawValue:)) ?? .defaultValue
@@ -103,6 +106,9 @@ final class UsageStore: ObservableObject {
         let newClaude = await claudeSnapshot
         let newCodex = await codexSnapshot
         let newAntigravity = await antigravitySnapshot
+
+        // Cancelled probes report failures, which shouldn't replace good values.
+        guard !Task.isCancelled else { return }
 
         let (resolvedClaude, claudePreserved) = mergedSnapshot(previous: previousClaude, current: newClaude)
         let (resolvedCodex, codexPreserved) = mergedSnapshot(previous: previousCodex, current: newCodex)
@@ -380,10 +386,16 @@ final class UsageStore: ObservableObject {
         return AgentStatus(provider: .antigravity, availability: .error(message), message: message)
     }
 
-    private func startRefreshLoop() {
-        refreshTask?.cancel()
+    private func startRefreshLoop(after delay: Duration = .zero) {
+        let previousTask = refreshTask
+        previousTask?.cancel()
         refreshTask = Task {
-            await refresh()
+            await previousTask?.value
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else {
+                return
+            }
+            await autoRefresh()
             guard autoRefreshInterval != .manual else {
                 return
             }
@@ -398,7 +410,8 @@ final class UsageStore: ObservableObject {
     }
 
     func autoRefresh() async {
-        guard !screensAreAsleep else {
+        // Reset notifications rely on these refreshes, so keep going if any are enabled.
+        guard !screensAreAsleep || !refreshNotificationKeys.isEmpty else {
             skippedRefresh = true
             return
         }
@@ -425,6 +438,7 @@ final class UsageStore: ObservableObject {
             return
         }
         skippedRefresh = false
-        startRefreshLoop()
+        // Give the network a moment to reconnect.
+        startRefreshLoop(after: wakeRefreshDelay)
     }
 }

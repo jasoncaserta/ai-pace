@@ -66,13 +66,13 @@ struct CodexProbeTests {
     private func withFakeCodex(
         reply: String,
         requestTimeout: Duration = .seconds(10),
-        _ body: (CodexAppServer, _ executable: String, _ authFile: URL, _ launches: () throws -> Int) async throws -> Void
+        maximumAge: Duration = .seconds(3600),
+        _ body: (CodexAppServer, _ executable: String, _ codexHome: URL, _ launches: () throws -> Int) async throws -> Void
     ) async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let executable = directory.appendingPathComponent("codex")
         let log = directory.appendingPathComponent("launches")
-        let authFile = directory.appendingPathComponent("auth.json")
         try Data("""
         #!/bin/sh
         echo launch >> '\(log.path)'
@@ -83,22 +83,26 @@ struct CodexProbeTests {
         """.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
 
-        let server = CodexAppServer(requestTimeout: requestTimeout, authFile: authFile)
-        try await body(server, executable.path, authFile) {
+        let server = CodexAppServer(requestTimeout: requestTimeout, maximumAge: maximumAge, codexHome: directory)
+        try await body(server, executable.path, directory) {
             try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count
         }
     }
 
     @Test
-    func appServerIsReusedUntilLoginChanges() async throws {
-        try await withFakeCodex(reply: #"echo "{\"id\":$id,\"result\":{}}""#) { server, executable, authFile, launches in
+    func appServerIsReusedUntilLoginOrConfigChanges() async throws {
+        try await withFakeCodex(reply: #"echo "{\"id\":$id,\"result\":{}}""#) { server, executable, codexHome, launches in
             #expect(integerValue(try await server.readRateLimits(executable: executable)["id"]) == 2)
             #expect(integerValue(try await server.readRateLimits(executable: executable)["id"]) == 3)
             #expect(try launches() == 1)
 
-            try Data("{}".utf8).write(to: authFile)
+            try Data("{}".utf8).write(to: codexHome.appendingPathComponent("auth.json"))
             #expect(integerValue(try await server.readRateLimits(executable: executable)["id"]) == 2)
             #expect(try launches() == 2)
+
+            try Data().write(to: codexHome.appendingPathComponent("config.toml"))
+            #expect(integerValue(try await server.readRateLimits(executable: executable)["id"]) == 2)
+            #expect(try launches() == 3)
         }
     }
 
@@ -113,10 +117,41 @@ struct CodexProbeTests {
 
     @Test
     func appServerRequestTimesOut() async throws {
-        try await withFakeCodex(reply: ":", requestTimeout: .seconds(1)) { server, executable, _, _ in
-            await #expect(throws: ProcessRunnerError.self) {
+        try await withFakeCodex(reply: "trap '' TERM", requestTimeout: .seconds(1)) { server, executable, _, _ in
+            let error = await #expect(throws: CodexConnectionError.self) {
                 _ = try await server.readRateLimits(executable: executable)["id"]
             }
+            #expect(error?.localizedDescription == "Codex app-server request timed out.")
+        }
+    }
+
+    @Test
+    func appServerRestartsWhenTooOld() async throws {
+        try await withFakeCodex(reply: #"echo "{\"id\":$id,\"result\":{}}""#, maximumAge: .zero) { server, executable, _, launches in
+            _ = try await server.readRateLimits(executable: executable)
+            _ = try await server.readRateLimits(executable: executable)
+            #expect(try launches() == 2)
+        }
+    }
+
+    @Test
+    func appServerSurvivesErrorRepliesWhenLoginIsInAuthFile() async throws {
+        try await withFakeCodex(reply: #"echo "{\"id\":$id,\"error\":{\"message\":\"HTTP 429\"}}""#) { server, executable, codexHome, launches in
+            func expectErrorReply() async {
+                await #expect(throws: ProcessRunnerError.self) {
+                    _ = try await server.readRateLimits(executable: executable)["id"]
+                }
+            }
+
+            // Without auth.json a new login couldn't be noticed, so each refresh starts fresh, without retrying.
+            await expectErrorReply()
+            await expectErrorReply()
+            #expect(try launches() == 2)
+
+            try Data("{}".utf8).write(to: codexHome.appendingPathComponent("auth.json"))
+            await expectErrorReply()
+            await expectErrorReply()
+            #expect(try launches() == 3)
         }
     }
 }

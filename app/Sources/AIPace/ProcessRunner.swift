@@ -22,7 +22,9 @@ enum ProcessRunnerError: LocalizedError {
 
 enum ProcessRunner {
     static func which(_ executable: String) -> String? {
+        // A miss may mean the cached PATH is outdated, so look it up again before giving up.
         which(executable, directories: pathDirectories())
+            ?? which(executable, directories: pathDirectories(loginShellPath: loginShellPath.value(refreshing: true)))
     }
 
     static func environment() -> [String: String] {
@@ -77,15 +79,8 @@ enum ProcessRunner {
         try process.run()
 
         // Drain both pipes while the process runs so large output can't block it.
-        let reads = DispatchGroup()
-        nonisolated(unsafe) var outputData = Data()
-        nonisolated(unsafe) var errorData = Data()
-        DispatchQueue.global(qos: .utility).async(group: reads) {
-            outputData = stdout.fileHandleForReading.readDataToEndOfFile()
-        }
-        DispatchQueue.global(qos: .utility).async(group: reads) {
-            errorData = stderr.fileHandleForReading.readDataToEndOfFile()
-        }
+        let outputReader = PipeReader(stdout.fileHandleForReading)
+        let errorReader = PipeReader(stderr.fileHandleForReading)
 
         if let input {
             stdin.fileHandleForWriting.write(Data(input.utf8))
@@ -96,13 +91,17 @@ enum ProcessRunner {
             process.terminate()
             if exited.wait(timeout: .now() + 0.1) == .timedOut {
                 process.interrupt()
+                if exited.wait(timeout: .now() + 1) == .timedOut {
+                    kill(process.processIdentifier, SIGKILL)
+                }
             }
         }
-
-        reads.wait()
         process.waitUntilExit()
-        let output = String(decoding: outputData, as: UTF8.self)
-        let error = String(decoding: errorData, as: UTF8.self)
+
+        // A helper left running can hold the pipes open, so don't wait for them forever.
+        let readDeadline = DispatchTime.now() + 2
+        let output = String(decoding: outputReader.finish(by: readDeadline), as: UTF8.self)
+        let error = String(decoding: errorReader.finish(by: readDeadline), as: UTF8.self)
 
         guard process.terminationStatus == 0 else {
             throw ProcessRunnerError.terminated(process.terminationStatus, error.isEmpty ? output : error)
@@ -129,7 +128,7 @@ enum ProcessRunner {
 
     static func pathDirectories(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        loginShellPath: String? = ProcessRunner.loginShellPath,
+        loginShellPath: String? = ProcessRunner.loginShellPath.value(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> [String] {
         var directories: [String] = []
@@ -165,8 +164,7 @@ enum ProcessRunner {
         return directories
     }
 
-    /// Resolved once per launch because it spawns a login shell.
-    private static let loginShellPath = resolveLoginShellPath()
+    private static let loginShellPath = LoginShellPathCache(resolve: resolveLoginShellPath)
 
     private static func resolveLoginShellPath() -> String? {
         let shellCandidates = [
@@ -220,5 +218,52 @@ enum ProcessRunner {
             return homeDirectory + String(path.dropFirst())
         }
         return path
+    }
+}
+
+/// Keeps the login shell's PATH after the first successful lookup, because each lookup spawns a login shell.
+final class LoginShellPathCache: @unchecked Sendable {
+    private let resolve: @Sendable () -> String?
+    private let lock = NSLock()
+    private var cached: String?
+
+    init(resolve: @escaping @Sendable () -> String?) {
+        self.resolve = resolve
+    }
+
+    func value(refreshing: Bool = false) -> String? {
+        lock.withLock {
+            if refreshing || cached == nil {
+                cached = resolve() ?? cached
+            }
+            return cached
+        }
+    }
+}
+
+/// Collects a pipe's output as it arrives, so what was read is available even if the pipe never closes.
+private final class PipeReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private let closed = DispatchSemaphore(value: 0)
+    private var data = Data()
+
+    init(_ handle: FileHandle) {
+        self.handle = handle
+        handle.readabilityHandler = { [self] handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                closed.signal()
+                return
+            }
+            lock.withLock { data.append(chunk) }
+        }
+    }
+
+    func finish(by deadline: DispatchTime) -> Data {
+        _ = closed.wait(timeout: deadline)
+        handle.readabilityHandler = nil
+        return lock.withLock { data }
     }
 }

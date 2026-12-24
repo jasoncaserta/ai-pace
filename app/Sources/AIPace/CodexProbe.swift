@@ -79,6 +79,20 @@ struct CodexProbe: Sendable {
     }
 }
 
+enum CodexConnectionError: LocalizedError {
+    case closed(Int)
+    case timedOut
+
+    var errorDescription: String? {
+        switch self {
+        case .closed(let id):
+            return "Codex app-server closed before returning response id \(id)."
+        case .timedOut:
+            return "Codex app-server request timed out."
+        }
+    }
+}
+
 /// Keeps one `codex app-server` running across refreshes, because launching the binary reads a lot from disk.
 /// The server exits by itself when its stdin closes, so it never outlives the app.
 actor CodexAppServer {
@@ -86,40 +100,57 @@ actor CodexAppServer {
         let process: Process
         let stdin: FileHandle
         let lines: AsyncStream<String>
+        let endLines: @Sendable () -> Void
         let identity: [String]
+        let startedAt = ContinuousClock.now
         var lastRequestID = 1
+        var isInitialized = false
     }
 
     private let requestTimeout: Duration
-    private let authFile: URL
+    private let maximumAge: Duration
+    private let codexHome: URL
     private var session: Session?
 
-    init(requestTimeout: Duration = .seconds(20), authFile: URL = CodexAppServer.defaultAuthFile) {
+    /// `maximumAge` limits how long a login change can go unnoticed when Codex keeps its login in Keychain.
+    init(
+        requestTimeout: Duration = .seconds(20),
+        maximumAge: Duration = .seconds(3600),
+        codexHome: URL = CodexAppServer.defaultCodexHome
+    ) {
         self.requestTimeout = requestTimeout
-        self.authFile = authFile
+        self.maximumAge = maximumAge
+        self.codexHome = codexHome
     }
 
-    static var defaultAuthFile: URL {
-        let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+    static var defaultCodexHome: URL {
+        ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        return home.appendingPathComponent("auth.json")
+    }
+
+    private var authFile: String {
+        codexHome.appendingPathComponent("auth.json").path
     }
 
     func readRateLimits(executable: String) async throws -> sending [String: Any] {
-        // A Codex update or a different login needs a fresh server.
+        // A Codex update, different login or config change needs a fresh server.
         let identity = [
             URL(fileURLWithPath: executable).resolvingSymlinksInPath().path,
             modificationDate(of: executable),
-            modificationDate(of: authFile.path),
+            modificationDate(of: authFile),
+            modificationDate(of: codexHome.appendingPathComponent("config.toml").path),
         ]
-        if let session, !session.process.isRunning || session.identity != identity {
+        if let session,
+           !session.process.isRunning
+            || session.identity != identity
+            || ContinuousClock.now - session.startedAt >= maximumAge {
             stop()
         }
 
         let isReused = session != nil
         do {
             return try await requestRateLimits(executable: executable, identity: identity)
-        } catch where isReused && !Task.isCancelled {
+        } catch where isReused && !Task.isCancelled && !(error is ProcessRunnerError) {
             return try await requestRateLimits(executable: executable, identity: identity)
         }
     }
@@ -146,6 +177,7 @@ actor CodexAppServer {
                     "method": "initialized",
                     "params": [:],
                 ], to: started.stdin)
+                session?.isInitialized = true
             }
 
             session?.lastRequestID += 1
@@ -160,7 +192,12 @@ actor CodexAppServer {
             ], to: session.stdin)
             return try await response(withID: session.lastRequestID, from: session)
         } catch {
-            stop()
+            // An error reply comes from a working server, so keep it. Without auth.json, though,
+            // a later login couldn't be noticed, so start fresh next time.
+            let isErrorReply = error is ProcessRunnerError && session?.isInitialized == true
+            if !isErrorReply || !FileManager.default.fileExists(atPath: authFile) {
+                stop()
+            }
             throw error
         }
     }
@@ -182,27 +219,42 @@ actor CodexAppServer {
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
         try process.run()
+        let (lines, endLines) = lineStream(from: stdout.fileHandleForReading)
         return Session(
             process: process,
             stdin: stdin.fileHandleForWriting,
-            lines: lineStream(from: stdout.fileHandleForReading),
+            lines: lines,
+            endLines: endLines,
             identity: identity
         )
     }
 
     private func response(withID id: Int, from session: Session) async throws -> sending [String: Any] {
-        // Ending the process closes its stdout, which ends the read below.
-        let timeout = Task { [process = session.process, requestTimeout] in
-            try await Task.sleep(for: requestTimeout)
-            process.terminate()
+        // Ends the read below even if the server ignores being terminated.
+        let timeout = Task { [endLines = session.endLines, requestTimeout] in
+            guard (try? await Task.sleep(for: requestTimeout)) != nil else {
+                return false
+            }
+            endLines()
+            return true
         }
         defer { timeout.cancel() }
-        return try await readResponse(withID: id, from: session.lines)
+        do {
+            return try await readResponse(withID: id, from: session.lines)
+        } catch let error as CodexConnectionError {
+            timeout.cancel()
+            throw await timeout.value ? .timedOut : error
+        }
     }
 
     private func stop() {
         if let process = session?.process, process.isRunning {
             process.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                if process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                }
+            }
         }
         session = nil
     }
@@ -214,24 +266,24 @@ actor CodexAppServer {
     }
 }
 
-private func lineStream(from handle: FileHandle) -> AsyncStream<String> {
-    AsyncStream { continuation in
-        // The handler is only ever called serially, so the buffer needs no lock.
-        nonisolated(unsafe) var buffer = Data()
-        handle.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else {
-                handle.readabilityHandler = nil
-                continuation.finish()
-                return
-            }
-            buffer.append(data)
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                continuation.yield(String(decoding: buffer[..<newline], as: UTF8.self))
-                buffer.removeSubrange(...newline)
-            }
+private func lineStream(from handle: FileHandle) -> (lines: AsyncStream<String>, end: @Sendable () -> Void) {
+    let (lines, continuation) = AsyncStream.makeStream(of: String.self)
+    // The handler is only ever called serially, so the buffer needs no lock.
+    nonisolated(unsafe) var buffer = Data()
+    continuation.onTermination = { _ in handle.readabilityHandler = nil }
+    handle.readabilityHandler = { handle in
+        let data = handle.availableData
+        guard !data.isEmpty else {
+            continuation.finish()
+            return
+        }
+        buffer.append(data)
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            continuation.yield(String(decoding: buffer[..<newline], as: UTF8.self))
+            buffer.removeSubrange(...newline)
         }
     }
+    return (lines, { continuation.finish() })
 }
 
 struct CodexRateLimits {
@@ -272,7 +324,7 @@ func readResponse<S: AsyncSequence>(
         }
         return json
     }
-    throw ProcessRunnerError.invalidResponse("Codex app-server closed before returning response id \(id).")
+    throw CodexConnectionError.closed(id)
 }
 
 func integerValue(_ value: Any?) -> Int? {

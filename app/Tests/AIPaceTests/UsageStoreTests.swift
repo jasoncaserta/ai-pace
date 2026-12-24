@@ -472,6 +472,7 @@ struct UsageStoreTests {
             notificationManager: NotificationManagerSpy(),
             userDefaults: defaults,
             workspaceNotificationCenter: center,
+            wakeRefreshDelay: .zero,
             startRefreshLoop: false
         )
 
@@ -487,5 +488,56 @@ struct UsageStoreTests {
         center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(await counter.value() == 1)
+    }
+
+    @Test
+    @MainActor
+    func autoRefreshContinuesWhileScreensSleepWhenNotificationsAreEnabled() async {
+        let suiteName = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set([UsageWindowKey(provider: .claude, kind: .fiveHour).storageKey], forKey: "refreshNotificationKeys")
+
+        let center = NotificationCenter()
+        let counter = ProbeCounter()
+        let store = UsageStore(
+            claudeProbe: CountingProbe(snapshot: makeSnapshot(.claude, fiveHourUsed: 1), counter: counter),
+            codexProbe: ProbeStub(queue: ProbeQueue([ProviderSnapshot.loading(.codex)])),
+            antigravityProbe: ProbeStub(queue: ProbeQueue([ProviderSnapshot.loading(.antigravity)])),
+            notificationManager: NotificationManagerSpy(),
+            userDefaults: defaults,
+            workspaceNotificationCenter: center,
+            startRefreshLoop: false
+        )
+
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        await store.autoRefresh()
+        #expect(await counter.value() == 1)
+    }
+
+    @Test
+    @MainActor
+    func changingIntervalDuringRefreshDiscardsCancelledResults() async {
+        let suiteName = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let counter = ProbeCounter()
+        let store = UsageStore(
+            claudeProbe: ProbeStub(queue: ProbeQueue([ProviderSnapshot.loading(.claude)])),
+            codexProbe: FirstFetchHangsProbe(counter: counter),
+            antigravityProbe: ProbeStub(queue: ProbeQueue([ProviderSnapshot.loading(.antigravity)])),
+            notificationManager: NotificationManagerSpy(),
+            userDefaults: defaults
+        )
+        var codexValues: [Double?] = []
+        let subscription = store.$codex.dropFirst().sink { codexValues.append($0.fiveHour.usedPercentage) }
+        defer { subscription.cancel() }
+
+        #expect(await waitUntil { await counter.value() == 1 })
+        store.setAutoRefreshInterval(.manual)
+
+        #expect(await waitUntil { await store.lastUpdated != nil })
+        #expect(codexValues == [42])
     }
 }

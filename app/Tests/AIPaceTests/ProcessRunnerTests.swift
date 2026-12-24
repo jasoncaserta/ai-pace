@@ -72,4 +72,46 @@ struct ProcessRunnerTests {
         }
         #expect(Date().timeIntervalSince(start) < 5)
     }
+
+    @Test
+    func runSyncKillsProcessThatIgnoresTermination() {
+        let start = Date()
+        #expect(throws: ProcessRunnerError.self) {
+            try ProcessRunner.runSync(
+                executable: "/bin/sh",
+                arguments: ["-c", "trap '' TERM INT; sleep 15; sleep 15"],
+                input: nil,
+                timeout: 0.2,
+                currentDirectory: nil
+            )
+        }
+        #expect(Date().timeIntervalSince(start) < 10)
+    }
+
+    @Test
+    func runSyncReturnsOutputWhenHelperKeepsPipesOpen() throws {
+        let start = Date()
+        let output = try ProcessRunner.runSync(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 15 & echo done"],
+            input: nil,
+            timeout: 10,
+            currentDirectory: nil
+        )
+
+        #expect(output == "done\n")
+        #expect(Date().timeIntervalSince(start) < 10)
+    }
+
+    @Test
+    func loginShellPathCacheKeepsOnlySuccessfulLookups() {
+        nonisolated(unsafe) var results: [String?] = [nil, "/first", "/second", nil]
+        let cache = LoginShellPathCache { results.removeFirst() }
+
+        #expect(cache.value() == nil)
+        #expect(cache.value() == "/first")
+        #expect(cache.value() == "/first")
+        #expect(cache.value(refreshing: true) == "/second")
+        #expect(cache.value(refreshing: true) == "/second")
+    }
 }
