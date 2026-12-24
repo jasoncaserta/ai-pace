@@ -15,8 +15,10 @@ enum ProcessRunnerError: LocalizedError {
                 return "Process exited with status \(status)."
             }
             return output
-        case .timedOut(let name):
-            return "\(name) took too long to respond. Check your network connection."
+        case .timedOut(let output):
+            // Keep what it said, which may be the reason, such as a sign-in prompt.
+            let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return output.isEmpty ? "Took too long to respond." : "Took too long to respond: \(output)"
         case .invalidResponse(let message):
             return message
         }
@@ -107,10 +109,11 @@ enum ProcessRunner {
         let output = String(decoding: outputReader.finish(by: readDeadline), as: UTF8.self)
         let error = String(decoding: errorReader.finish(by: readDeadline), as: UTF8.self)
 
+        // Some commands exit normally when told to stop.
+        if timedOut, process.terminationStatus != 0 || output.isEmpty {
+            throw ProcessRunnerError.timedOut(error.isEmpty ? output : error)
+        }
         guard process.terminationStatus == 0 else {
-            if timedOut {
-                throw ProcessRunnerError.timedOut(URL(fileURLWithPath: executable).lastPathComponent)
-            }
             throw ProcessRunnerError.terminated(process.terminationStatus, error.isEmpty ? output : error)
         }
 

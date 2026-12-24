@@ -280,6 +280,11 @@ private struct UsageRow: View {
     private var loc: Loc { Loc(lang: lang) }
     private var popoverMode: PopoverDisplayMode { PopoverDisplayMode(rawValue: popoverDisplayModeID) ?? .usage }
     private let barLeadingInset: CGFloat = 30
+    /// Hidden once the window has reset, because the usage shown is still the old window's.
+    private var pace: Double? {
+        guard let resetsAt = window.resetsAt, resetsAt > .now else { return nil }
+        return window.elapsedPercentage()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -334,7 +339,7 @@ private struct UsageRow: View {
             }
 
             // Bottom tier: full-width bar
-            UsageBar(percentage: window.usedPercentage, pace: window.elapsedPercentage(), accent: accent, mode: popoverMode)
+            UsageBar(percentage: window.usedPercentage, pace: pace, accent: accent, mode: popoverMode)
                 .padding(.leading, barLeadingInset)
         }
     }

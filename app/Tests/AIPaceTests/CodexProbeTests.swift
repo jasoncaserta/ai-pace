@@ -27,6 +27,27 @@ struct CodexProbeTests {
     }
 
     @Test
+    func limitsAreMatchedToWindowsByLength() {
+        let probe = CodexProbe()
+        func limits(_ primary: [String: Any]?, _ secondary: [String: Any]?) -> CodexRateLimits {
+            CodexRateLimits(primary: probe.parseWindow(primary), secondary: probe.parseWindow(secondary), planType: nil)
+        }
+
+        let usual = limits(["usedPercent": 1, "windowDurationMins": 300], ["usedPercent": 2, "windowDurationMins": 10080])
+        #expect(usual.window(.fiveHour).usedPercentage == 1)
+        #expect(usual.window(.weekly).usedPercentage == 2)
+
+        let noLengths = limits(["usedPercent": 1], ["usedPercent": 2])
+        #expect(noLengths.window(.fiveHour).usedPercentage == 1)
+        #expect(noLengths.window(.weekly).usedPercentage == 2)
+
+        let onlyWeekly = limits(["usedPercent": 3, "windowDurationMins": 10080], nil)
+        #expect(onlyWeekly.window(.fiveHour).usedPercentage == nil)
+        #expect(onlyWeekly.window(.fiveHour).message == "No 5h limit returned.")
+        #expect(onlyWeekly.window(.weekly).usedPercentage == 3)
+    }
+
+    @Test
     func readResponseReturnsMatchingPayload() async throws {
         let stream = AsyncStream<String> { continuation in
             continuation.yield("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ignored\":true}}")

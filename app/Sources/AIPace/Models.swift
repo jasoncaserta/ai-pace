@@ -221,12 +221,14 @@ struct UsageWindow: Identifiable {
     var usedPercentage: Double?
     var resetsAt: Date?
     var message: String?
+    /// The window's length, if the provider reports one.
+    var duration: TimeInterval?
 
     var id: String { kind.rawValue }
 
     /// How much of the window has passed, which is also how much usage would be on pace.
     func elapsedPercentage(now: Date = .now) -> Double? {
-        resetsAt.map { min(max(100 - $0.timeIntervalSince(now) / kind.duration * 100, 0), 100) }
+        resetsAt.map { min(max(100 - $0.timeIntervalSince(now) / (duration ?? kind.duration) * 100, 0), 100) }
     }
 
     static func placeholder(_ kind: UsageWindowKind, message: String = "Loading…") -> UsageWindow {

@@ -33,6 +33,11 @@ struct ModelsTests {
         #expect(elapsed(.fiveHour, hoursLeft: 6) == 0)
         #expect(elapsed(.fiveHour, hoursLeft: -1) == 100)
         #expect(UsageWindow.placeholder(.weekly).elapsedPercentage(now: now) == nil)
+
+        let monthly = UsageWindow(
+            kind: .weekly, usedPercentage: 10, resetsAt: now.addingTimeInterval(15 * 86400), duration: 30 * 86400
+        )
+        #expect(monthly.elapsedPercentage(now: now) == 50)
     }
 
     @Test

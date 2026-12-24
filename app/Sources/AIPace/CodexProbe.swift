@@ -8,18 +8,8 @@ struct CodexProbe: Sendable {
             let limits = try await fetchRateLimits()
             return ProviderSnapshot(
                 provider: .codex,
-                fiveHour: UsageWindow(
-                    kind: .fiveHour,
-                    usedPercentage: limits.primary?.usedPercent,
-                    resetsAt: limits.primary?.resetsAt,
-                    message: limits.primary == nil ? "No 5h limit returned." : nil
-                ),
-                weekly: UsageWindow(
-                    kind: .weekly,
-                    usedPercentage: limits.secondary?.usedPercent,
-                    resetsAt: limits.secondary?.resetsAt,
-                    message: limits.secondary == nil ? "No weekly limit returned." : nil
-                ),
+                fiveHour: limits.window(.fiveHour),
+                weekly: limits.window(.weekly),
                 detail: limits.planType.map { "Plan: \($0)" }
             )
         } catch {
@@ -60,7 +50,8 @@ struct CodexProbe: Sendable {
             return nil
         }
         let resetsAt = numericValue(window["resetsAt"]).map(Date.init(timeIntervalSince1970:))
-        return CodexRateLimitWindow(usedPercent: usedPercent, resetsAt: resetsAt)
+        let duration = numericValue(window["windowDurationMins"]).flatMap { $0 > 0 ? $0 * 60 : nil }
+        return CodexRateLimitWindow(usedPercent: usedPercent, resetsAt: resetsAt, duration: duration)
     }
 
     func numericValue(_ value: Any?) -> Double? {
@@ -290,11 +281,29 @@ struct CodexRateLimits {
     let primary: CodexRateLimitWindow?
     let secondary: CodexRateLimitWindow?
     let planType: String?
+
+    /// Some plans return only a weekly limit, as the primary one, so go by the length when there is one.
+    func window(_ kind: UsageWindowKind) -> UsageWindow {
+        func matches(_ limit: CodexRateLimitWindow?, default defaultKind: UsageWindowKind) -> Bool {
+            guard let limit else { return false }
+            return (limit.duration.map { $0 > 24 * 60 * 60 ? .weekly : .fiveHour } ?? defaultKind) == kind
+        }
+
+        let limit = matches(primary, default: .fiveHour) ? primary : matches(secondary, default: .weekly) ? secondary : nil
+        return UsageWindow(
+            kind: kind,
+            usedPercentage: limit?.usedPercent,
+            resetsAt: limit?.resetsAt,
+            message: limit == nil ? "No \(kind == .fiveHour ? "5h" : "weekly") limit returned." : nil,
+            duration: limit?.duration
+        )
+    }
 }
 
 struct CodexRateLimitWindow: Sendable, Equatable {
     let usedPercent: Double
     let resetsAt: Date?
+    let duration: TimeInterval?
 }
 
 func writeJSONLine(_ object: [String: Any], to handle: FileHandle) throws {
