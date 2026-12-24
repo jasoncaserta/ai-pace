@@ -80,6 +80,20 @@ struct CountingProbe: ProviderSnapshotFetching {
     }
 }
 
+/// The first fetch lasts until it is cancelled and then fails; later ones succeed.
+struct FirstFetchHangsProbe: ProviderSnapshotFetching {
+    let counter: ProbeCounter
+
+    func fetch() async -> ProviderSnapshot {
+        await counter.increment()
+        guard await counter.value() == 1 else {
+            return makeSnapshot(.codex, fiveHourUsed: 42)
+        }
+        try? await Task.sleep(for: .seconds(30))
+        return makeSnapshot(.codex, fiveHourMessage: "cancelled")
+    }
+}
+
 func waitUntil(
     maxAttempts: Int = 100,
     pollInterval: Duration = .milliseconds(10),
