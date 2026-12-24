@@ -241,6 +241,8 @@ struct ProviderSnapshot {
     var fiveHour: UsageWindow
     var weekly: UsageWindow
     var detail: String?
+    /// A problem to show alongside the usage, which may still be good.
+    var warning: String?
 
     static func loading(_ provider: ProviderKind) -> ProviderSnapshot {
         ProviderSnapshot(

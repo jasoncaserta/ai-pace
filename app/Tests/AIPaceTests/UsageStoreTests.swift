@@ -67,7 +67,7 @@ struct UsageStoreTests {
         let previousClaude = makeSnapshot(.claude, fiveHourUsed: 20, weeklyUsed: 70)
         let previousCodex = makeSnapshot(.codex, fiveHourUsed: 5, weeklyUsed: 10)
         let claudeQueue = ProbeQueue([
-            makeSnapshot(.claude, fiveHourMessage: "HTTP 429 rate limit", weeklyMessage: "HTTP 429 rate limit"),
+            makeSnapshot(.claude, fiveHourMessage: "HTTP 429 rate limit", weeklyMessage: "HTTP 429 rate limit", warning: "Not saved"),
         ])
         let codexQueue = ProbeQueue([
             makeSnapshot(.codex, fiveHourUsed: 11, weeklyUsed: 22),
@@ -87,6 +87,7 @@ struct UsageStoreTests {
 
         #expect(store.claude.fiveHour.usedPercentage == 20)
         #expect(store.claude.weekly.usedPercentage == 70)
+        #expect(store.claude.warning == "Not saved")
         #expect(store.codex.fiveHour.usedPercentage == 11)
         #expect(store.codex.weekly.usedPercentage == 22)
         #expect(store.lastUpdated != nil)

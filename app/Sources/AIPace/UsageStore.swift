@@ -301,7 +301,9 @@ final class UsageStore: ObservableObject {
             return (current, false)
         }
         preservedFailureCounts[current.provider, default: 0] += 1
-        return (previous, true)
+        var preserved = previous
+        preserved.warning = current.warning
+        return (preserved, true)
     }
 
     private func shouldPreservePreviousSnapshot(

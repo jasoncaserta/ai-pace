@@ -93,7 +93,7 @@ struct ClaudeCredentialLoaderTests {
             fullData: ["existing": "value", "claudeAiOauth": ["accessToken": "old-token", "scopes": ["user:profile"]]]
         )
 
-        loader.saveCredentials(result)
+        try loader.saveCredentials(result)
 
         let credentialsURL = homeDirectory.appendingPathComponent(".claude/.credentials.json")
         let data = try Data(contentsOf: credentialsURL)

@@ -18,13 +18,15 @@ func makeSnapshot(
     weeklyReset: Date? = nil,
     fiveHourMessage: String? = nil,
     weeklyMessage: String? = nil,
-    detail: String? = nil
+    detail: String? = nil,
+    warning: String? = nil
 ) -> ProviderSnapshot {
     ProviderSnapshot(
         provider: provider,
         fiveHour: makeWindow(.fiveHour, used: fiveHourUsed, resetsAt: fiveHourReset, message: fiveHourMessage),
         weekly: makeWindow(.weekly, used: weeklyUsed, resetsAt: weeklyReset, message: weeklyMessage),
-        detail: detail
+        detail: detail,
+        warning: warning
     )
 }
 

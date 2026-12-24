@@ -316,8 +316,13 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private func popoverHeight() -> CGFloat {
-        Self.popoverHeight(forVisibleSnapshotCount: store.visibleSnapshots.count)
+        let snapshots = store.visibleSnapshots
+        let warningCount = snapshots.filter { $0.warning != nil }.count
+        return Self.popoverHeight(forVisibleSnapshotCount: snapshots.count) + CGFloat(warningCount) * Self.warningHeight
     }
+
+    /// Three lines of text and the gap below them.
+    static let warningHeight: CGFloat = 56
 
     static func popoverHeight(forVisibleSnapshotCount count: Int) -> CGFloat {
         switch count {

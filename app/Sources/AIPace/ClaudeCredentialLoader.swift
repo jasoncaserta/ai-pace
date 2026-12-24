@@ -27,6 +27,17 @@ enum ClaudeCredentialLoadIssue: Error, Sendable, Equatable {
     }
 }
 
+/// Leaves out the underlying error, which could contain login data.
+enum ClaudeCredentialSaveError: LocalizedError, Equatable {
+    case file
+    case keychain
+
+    var errorDescription: String? {
+        let destination = self == .file ? "~/.claude/.credentials.json" : "Keychain"
+        return "Couldn't save the renewed Claude login to \(destination). AIPace will keep trying. If you quit first, you may need to log in again."
+    }
+}
+
 struct ClaudeCredentialResult: @unchecked Sendable {
     var oauth: ClaudeOAuthCredentials
     let source: ClaudeCredentialSource
@@ -43,7 +54,7 @@ struct ClaudeCredentialLoader {
     private let environment: [String: String]
     private let keychainService: String
     private let keychainLoadOverride: Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>?
-    private let keychainSaveOverride: (@Sendable (ClaudeCredentialResult) -> Void)?
+    private let keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)?
     private static let refreshBufferMs: Double = 5 * 60 * 1000
 
     init(
@@ -51,7 +62,7 @@ struct ClaudeCredentialLoader {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         keychainService: String = "Claude Code-credentials",
         keychainLoadOverride: Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>? = nil,
-        keychainSaveOverride: (@Sendable (ClaudeCredentialResult) -> Void)? = nil
+        keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)? = nil
     ) {
         self.homeDirectory = homeDirectory
         self.environment = environment
@@ -94,12 +105,20 @@ struct ClaudeCredentialLoader {
         return nowMs + Self.refreshBufferMs >= expiresAt
     }
 
-    func saveCredentials(_ result: ClaudeCredentialResult) {
+    func saveCredentials(_ result: ClaudeCredentialResult) throws {
         switch result.source {
         case .file:
-            saveToFile(result)
+            do {
+                try saveToFile(result)
+            } catch {
+                throw ClaudeCredentialSaveError.file
+            }
         case .keychain:
-            saveToKeychain(result)
+            do {
+                try saveToKeychain(result)
+            } catch {
+                throw ClaudeCredentialSaveError.keychain
+            }
         case .environment:
             return
         }
@@ -193,32 +212,24 @@ struct ClaudeCredentialLoader {
         )
     }
 
-    private func saveToFile(_ result: ClaudeCredentialResult) {
+    private func saveToFile(_ result: ClaudeCredentialResult) throws {
         let url = credentialsFileURL()
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard let root = updatedFullData(for: result) else {
-            return
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
-            return
-        }
-        try? data.write(to: url, options: .atomic)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: updatedFullData(for: result), options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: url, options: .atomic)
     }
 
-    private func saveToKeychain(_ result: ClaudeCredentialResult) {
+    private func saveToKeychain(_ result: ClaudeCredentialResult) throws {
         if let keychainSaveOverride {
-            keychainSaveOverride(result)
+            try keychainSaveOverride(result)
             return
         }
 
-        guard
-            let root = updatedFullData(for: result),
-            let arguments = keychainSaveArguments(root: root)
-        else {
-            return
+        guard let arguments = keychainSaveArguments(root: updatedFullData(for: result)) else {
+            throw ClaudeCredentialSaveError.keychain
         }
 
-        _ = try? ProcessRunner.runSync(
+        _ = try ProcessRunner.runSync(
             executable: "/usr/bin/security",
             arguments: arguments,
             input: nil,
@@ -239,7 +250,7 @@ struct ClaudeCredentialLoader {
         return ["add-generic-password", "-U", "-a", account, "-s", keychainService, "-w", json]
     }
 
-    private func updatedFullData(for result: ClaudeCredentialResult) -> [String: Any]? {
+    private func updatedFullData(for result: ClaudeCredentialResult) -> [String: Any] {
         var root = result.fullData
         var oauth = root["claudeAiOauth"] as? [String: Any] ?? [:]
         oauth["accessToken"] = result.oauth.accessToken
