@@ -3,6 +3,7 @@ import Foundation
 enum ProcessRunnerError: LocalizedError {
     case executableNotFound(String)
     case terminated(Int32, String)
+    case timedOut(String)
     case invalidResponse(String)
 
     var errorDescription: String? {
@@ -14,6 +15,10 @@ enum ProcessRunnerError: LocalizedError {
                 return "Process exited with status \(status)."
             }
             return output
+        case .timedOut(let output):
+            // Keep what it said, which may be the reason, such as a sign-in prompt.
+            let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return output.isEmpty ? "Took too long to respond." : "Took too long to respond: \(output)"
         case .invalidResponse(let message):
             return message
         }
@@ -87,7 +92,8 @@ enum ProcessRunner {
         }
         try? stdin.fileHandleForWriting.close()
 
-        if exited.wait(timeout: timeout.map { .now() + $0 } ?? .distantFuture) == .timedOut {
+        let timedOut = exited.wait(timeout: timeout.map { .now() + $0 } ?? .distantFuture) == .timedOut
+        if timedOut {
             process.terminate()
             if exited.wait(timeout: .now() + 0.1) == .timedOut {
                 process.interrupt()
@@ -103,6 +109,10 @@ enum ProcessRunner {
         let output = String(decoding: outputReader.finish(by: readDeadline), as: UTF8.self)
         let error = String(decoding: errorReader.finish(by: readDeadline), as: UTF8.self)
 
+        // Some commands exit normally when told to stop.
+        if timedOut, process.terminationStatus != 0 || output.isEmpty {
+            throw ProcessRunnerError.timedOut(error.isEmpty ? output : error)
+        }
         guard process.terminationStatus == 0 else {
             throw ProcessRunnerError.terminated(process.terminationStatus, error.isEmpty ? output : error)
         }

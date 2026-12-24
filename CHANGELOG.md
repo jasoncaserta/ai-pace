@@ -9,13 +9,16 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 ### Added
 - Antigravity (`agy`) Gemini usage in the menu bar and popover, with its own name and color settings
 - Tighter menu bar bars when a screen with a notch is connected, so all three providers fit
+- A line on each popover bar showing where even usage would be by now
 
 ### Changed
+- The popover uses the same default colors as the menu bar
 - Auto refresh pauses while the screens are asleep and catches up when they wake
 - Refreshing uses far less disk and starts fewer processes: one Codex server stays running, and the login shell `PATH` is read once per launch
 
 ### Fixed
 - Refreshing the Claude login no longer deletes it from Keychain
+- A provider command that times out now says so instead of "Process exited with status 9"
 
 ## [1.1.2] - 2026-04-25
 

@@ -76,7 +76,7 @@ struct ProcessRunnerTests {
     @Test
     func runSyncKillsProcessThatIgnoresTermination() {
         let start = Date()
-        #expect(throws: ProcessRunnerError.self) {
+        let error = #expect(throws: ProcessRunnerError.self) {
             try ProcessRunner.runSync(
                 executable: "/bin/sh",
                 arguments: ["-c", "trap '' TERM INT; sleep 15; sleep 15"],
@@ -85,7 +85,22 @@ struct ProcessRunnerTests {
                 currentDirectory: nil
             )
         }
+        #expect(error?.localizedDescription == "Took too long to respond.")
         #expect(Date().timeIntervalSince(start) < 10)
+    }
+
+    @Test(arguments: [0, 1])
+    func runSyncTimeoutKeepsErrorOutputWhateverTheExitStatus(status: Int) {
+        let error = #expect(throws: ProcessRunnerError.self) {
+            try ProcessRunner.runSync(
+                executable: "/bin/sh",
+                arguments: ["-c", "trap 'exit \(status)' TERM; echo 'Please sign in' >&2; while :; do sleep 0.02; done"],
+                input: nil,
+                timeout: 0.5,
+                currentDirectory: nil
+            )
+        }
+        #expect(error?.localizedDescription.hasPrefix("Took too long to respond: Please sign in") == true)
     }
 
     @Test

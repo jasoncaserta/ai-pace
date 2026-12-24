@@ -52,6 +52,13 @@ enum ProviderDisplayName {
 enum UsageWindowKind: String {
     case fiveHour = "5h"
     case weekly = "Week"
+
+    var duration: TimeInterval {
+        switch self {
+        case .fiveHour: 5 * 60 * 60
+        case .weekly: 7 * 24 * 60 * 60
+        }
+    }
 }
 
 enum AgentAvailability: Equatable {
@@ -214,8 +221,15 @@ struct UsageWindow: Identifiable {
     var usedPercentage: Double?
     var resetsAt: Date?
     var message: String?
+    /// The window's length, if the provider reports one.
+    var duration: TimeInterval?
 
     var id: String { kind.rawValue }
+
+    /// How much of the window has passed, which is also how much usage would be on pace.
+    func elapsedPercentage(now: Date = .now) -> Double? {
+        resetsAt.map { min(max(100 - $0.timeIntervalSince(now) / (duration ?? kind.duration) * 100, 0), 100) }
+    }
 
     static func placeholder(_ kind: UsageWindowKind, message: String = "Loading…") -> UsageWindow {
         UsageWindow(kind: kind, usedPercentage: nil, resetsAt: nil, message: message)
@@ -243,12 +257,11 @@ enum WeeklyPacing {
     static func delta(for window: UsageWindow, now: Date = .now) -> Double? {
         guard window.kind == .weekly,
               let used = window.usedPercentage,
-              let resetsAt = window.resetsAt else {
+              let elapsed = window.elapsedPercentage(now: now) else {
             return nil
         }
 
-        let totalWeeklyWindow: TimeInterval = 7 * 24 * 60 * 60
-        let timeRemaining = min(max(resetsAt.timeIntervalSince(now) / totalWeeklyWindow * 100, 0), 100)
+        let timeRemaining = 100 - elapsed
         let usageRemaining = min(max(100 - used, 0), 100)
         return usageRemaining - timeRemaining
     }

@@ -10,9 +10,9 @@ struct AppTheme: Identifiable {
 
     static let sunset = AppTheme(
         id: "sunset", name: "Sunset",
-        claudeAccent: Color(red: 0.95, green: 0.45, blue: 0.10),
-        codexAccent: Color(red: 0.10, green: 0.50, blue: 0.95),
-        antigravityAccent: Color(red: 215 / 255, green: 175 / 255, blue: 1)
+        claudeAccent: Color(red: 210 / 255, green: 112 / 255, blue: 60 / 255),
+        codexAccent: Color(red: 89 / 255, green: 109 / 255, blue: 219 / 255),
+        antigravityAccent: Color(red: 156 / 255, green: 107 / 255, blue: 211 / 255)
     )
 
     static let neon = AppTheme(

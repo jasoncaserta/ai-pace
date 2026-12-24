@@ -280,6 +280,11 @@ private struct UsageRow: View {
     private var loc: Loc { Loc(lang: lang) }
     private var popoverMode: PopoverDisplayMode { PopoverDisplayMode(rawValue: popoverDisplayModeID) ?? .usage }
     private let barLeadingInset: CGFloat = 30
+    /// Hidden once the window has reset, because the usage shown is still the old window's.
+    private var pace: Double? {
+        guard let resetsAt = window.resetsAt, resetsAt > .now else { return nil }
+        return window.elapsedPercentage()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -334,7 +339,7 @@ private struct UsageRow: View {
             }
 
             // Bottom tier: full-width bar
-            UsageBar(percentage: window.usedPercentage, accent: accent, mode: popoverMode)
+            UsageBar(percentage: window.usedPercentage, pace: pace, accent: accent, mode: popoverMode)
                 .padding(.leading, barLeadingInset)
         }
     }
@@ -387,6 +392,7 @@ private struct FlashingDot: View {
 
 private struct UsageBar: View {
     let percentage: Double?
+    let pace: Double?
     let accent: Color
     let mode: PopoverDisplayMode
     @Environment(\.colorScheme) private var colorScheme
@@ -400,16 +406,21 @@ private struct UsageBar: View {
                     let clamped = min(max(pct, 0), 100)
                     let displayPct = mode == .remaining ? (100 - clamped) : clamped
                     Capsule()
-                        .fill(accent.opacity(barOpacity(for: clamped)))
+                        .fill(accent)
                         .frame(width: displayPct <= 0 ? 0 : max(2, geo.size.width * displayPct / 100))
+                    if let pace {
+                        // Where even usage would be by now.
+                        let displayPace = mode == .remaining ? (100 - pace) : pace
+                        Capsule()
+                            .fill(Color.primary)
+                            .frame(width: 2, height: 11)
+                            .frame(height: 5) // sticks out without making the bar taller
+                            .offset(x: (geo.size.width - 2) * displayPace / 100)
+                    }
                 }
             }
         }
         .frame(height: 5)
-    }
-
-    private func barOpacity(for pct: Double) -> Double {
-        colorScheme == .dark ? (pct > 80 ? 1.0 : pct > 60 ? 0.85 : 0.75) : 1.0
     }
 }
 
