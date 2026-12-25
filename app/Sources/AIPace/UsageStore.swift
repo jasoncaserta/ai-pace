@@ -135,6 +135,10 @@ final class UsageStore: ObservableObject {
                     }
                 } else if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
                     userDefaults.set(Date(), forKey: successKey)
+                    let windows = [result.fiveHour, result.weekly].compactMap(CachedUsageWindow.init)
+                    if let data = try? PropertyListEncoder().encode(windows) {
+                        userDefaults.set(data, forKey: "usageWindows.\(result.provider.rawValue)")
+                    }
                 }
 
                 // Save each deadline as soon as it arrives, even if a slower probe is still running.
@@ -154,7 +158,18 @@ final class UsageStore: ObservableObject {
         guard !Task.isCancelled else { return }
         var updates: [(ProviderSnapshot, ProviderSnapshot)] = []
         for current in snapshots {
-            let previous = snapshot(for: current.provider)
+            var previous = snapshot(for: current.provider)
+            if current.isRateLimited, previous.fiveHour.usedPercentage == nil, previous.weekly.usedPercentage == nil,
+               let data = userDefaults.data(forKey: "usageWindows.\(current.provider.rawValue)"),
+               let windows = try? PropertyListDecoder().decode([CachedUsageWindow].self, from: data) {
+                previous = current
+                for window in windows where window.reset > now {
+                    switch window.kind {
+                    case .fiveHour: previous.fiveHour = window.value
+                    case .weekly: previous.weekly = window.value
+                    }
+                }
+            }
             schedule.record(previous: previous, current: current, at: now)
             let (resolved, preserved) = mergedSnapshot(previous: previous, current: current)
             switch current.provider {
@@ -493,5 +508,25 @@ final class UsageStore: ObservableObject {
         skippedRefresh = false
         // Give the network a moment to reconnect.
         startRefreshLoop(after: wakeRefreshDelay)
+    }
+}
+
+// Persist only the readings and their validity windows, never account details or errors.
+private struct CachedUsageWindow: Codable {
+    let kind: UsageWindowKind
+    let used: Double
+    let reset: Date
+    let duration: TimeInterval?
+
+    init?(_ window: UsageWindow) {
+        guard let used = window.usedPercentage, let reset = window.resetsAt else { return nil }
+        kind = window.kind
+        self.used = used
+        self.reset = reset
+        duration = window.duration
+    }
+
+    var value: UsageWindow {
+        UsageWindow(kind: kind, usedPercentage: used, resetsAt: reset, message: nil, duration: duration)
     }
 }

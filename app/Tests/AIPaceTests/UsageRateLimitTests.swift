@@ -18,15 +18,26 @@ struct UsageRateLimitTests {
                 notificationManager: NotificationManagerSpy(), userDefaults: defaults, startRefreshLoop: false
             )
         }
-        await store(makeSnapshot(.claude, fiveHourUsed: 0)).refresh()
+        let weeklyReset = Date().addingTimeInterval(86400)
+        let usage = makeSnapshot(.claude, fiveHourUsed: 100, weeklyUsed: 33,
+                                 fiveHourReset: Date().addingTimeInterval(7200), weeklyReset: weeklyReset)
+        await store(usage).refresh()
         let restarted = store(.failure(.claude, error: UsageRateLimit(retryAt: retry)))
         await restarted.refresh()
+        #expect(restarted.claude.fiveHour.usedPercentage == 100)
+        #expect(restarted.claude.weekly.usedPercentage == 33)
+        #expect(restarted.claude.weekly.resetsAt == weeklyReset)
+        #expect(restarted.codex.weekly.usedPercentage == nil)
         let warning = try #require(restarted.claude.warning)
         #expect(warning.hasPrefix("Updated "))
         #expect(warning.contains(retry.formatted(date: .omitted, time: .shortened)))
         #expect(restarted.codex.warning?.contains("Updated ") == false)
         await restarted.refresh()
         #expect(restarted.claude.warning == warning)
+        let later = store(.failure(.claude, error: UsageRateLimit(retryAt: nil)))
+        await later.autoRefresh(now: weeklyReset.addingTimeInterval(-60))
+        #expect(later.claude.fiveHour.usedPercentage == nil)
+        #expect(later.claude.weekly.usedPercentage == 33)
     }
 
     @Test

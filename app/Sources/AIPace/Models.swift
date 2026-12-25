@@ -49,7 +49,7 @@ enum ProviderDisplayName {
     }
 }
 
-enum UsageWindowKind: String {
+enum UsageWindowKind: String, Codable {
     case fiveHour = "5h"
     case weekly = "Week"
 
