@@ -30,6 +30,9 @@ struct RefreshSchedule {
         default: .fiveMinutes
         }
         var next = now.addingTimeInterval(interval.duration)
+        if current.sharedUsageAt != nil {
+            next = min(next, now.addingTimeInterval(AutoRefreshInterval.fiveMinutes.duration))
+        }
         if let renewal = current.loginRenewalAt, renewal > now {
             next = min(next, renewal)
         }
