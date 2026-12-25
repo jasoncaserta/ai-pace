@@ -74,9 +74,9 @@ enum AgentAvailability: Equatable {
 
     var showsInPopover: Bool {
         switch self {
-        case .loading, .available:
+        case .loading, .available, .rateLimited:
             return true
-        case .missingAuth, .accessDenied, .sessionExpired, .notInstalled, .notLoggedIn, .rateLimited, .error:
+        case .missingAuth, .accessDenied, .sessionExpired, .notInstalled, .notLoggedIn, .error:
             return false
         }
     }
@@ -134,6 +134,7 @@ enum PopoverDisplayMode: String, CaseIterable, Identifiable {
 }
 
 enum AutoRefreshInterval: Int, CaseIterable, Identifiable {
+    case automatic = -1
     case manual = 0
     case oneMinute = 60
     case twoMinutes = 120
@@ -144,10 +145,12 @@ enum AutoRefreshInterval: Int, CaseIterable, Identifiable {
 
     var id: Int { rawValue }
 
-    var duration: TimeInterval { TimeInterval(rawValue) }
+    var duration: TimeInterval { self == .automatic ? Self.fiveMinutes.duration : TimeInterval(rawValue) }
 
     var label: String {
         switch self {
+        case .automatic:
+            return "Auto"
         case .manual:
             return "Manual"
         case .oneMinute:
@@ -165,7 +168,7 @@ enum AutoRefreshInterval: Int, CaseIterable, Identifiable {
         }
     }
 
-    static let defaultValue: AutoRefreshInterval = .fiveMinutes
+    static let defaultValue: AutoRefreshInterval = .automatic
 }
 
 enum NotificationSoundOption: String, CaseIterable, Identifiable {
@@ -243,6 +246,21 @@ struct ProviderSnapshot {
     var detail: String?
     /// A problem to show alongside the usage, which may still be good.
     var warning: String?
+    var isRateLimited = false
+    var retryAt: Date?
+
+    // Keep the original windows for reset notifications after polling resumes.
+    func forDisplay(now: Date = .now) -> ProviderSnapshot {
+        guard isRateLimited else { return self }
+        var result = self
+        if let reset = fiveHour.resetsAt, reset <= now {
+            result.fiveHour = .placeholder(.fiveHour, message: "—")
+        }
+        if let reset = weekly.resetsAt, reset <= now {
+            result.weekly = .placeholder(.weekly, message: "—")
+        }
+        return result
+    }
 
     static func loading(_ provider: ProviderKind) -> ProviderSnapshot {
         ProviderSnapshot(

@@ -5,7 +5,39 @@ import Testing
 struct UsageStoreTests {
     @Test
     @MainActor
-    func autoRefreshIntervalDefaultsToFiveMinutesWhenUnset() {
+    func rateLimitHidesExpiredWindowUntilFreshUsageArrives() async throws {
+        let weeklyReset = Date().addingTimeInterval(86400)
+        var limited = makeSnapshot(.claude, fiveHourMessage: "Rate limited", warning: "Retry later")
+        limited.isRateLimited = true
+        let fresh = makeSnapshot(.claude, fiveHourUsed: 2, weeklyUsed: 1,
+                                 fiveHourReset: Date().addingTimeInterval(17000), weeklyReset: weeklyReset)
+        let store = UsageStore(
+            claudeProbe: ProbeStub(queue: ProbeQueue([limited, fresh])),
+            codexProbe: ProbeStub(queue: ProbeQueue([.loading(.codex)])),
+            antigravityProbe: ProbeStub(queue: ProbeQueue([.loading(.antigravity)])),
+            notificationManager: NotificationManagerSpy(),
+            startRefreshLoop: false
+        )
+        store.claude = makeSnapshot(.claude, fiveHourUsed: 100, weeklyUsed: 14,
+                                    fiveHourReset: Date().addingTimeInterval(-60), weeklyReset: weeklyReset)
+        await store.refresh()
+        let displayed = try #require(store.visibleSnapshots.first)
+        #expect(displayed.isRateLimited)
+        #expect(displayed.fiveHour.usedPercentage == nil)
+        #expect(displayed.fiveHour.resetsAt == nil)
+        #expect(displayed.weekly.usedPercentage == 14)
+        #expect(store.claude.fiveHour.usedPercentage == 100)
+
+        await store.refresh()
+        #expect(!store.claude.isRateLimited)
+        #expect(store.claude.warning == nil)
+        #expect(store.claude.fiveHour.usedPercentage == 2)
+        #expect(store.claude.weekly.usedPercentage == 1)
+    }
+
+    @Test
+    @MainActor
+    func autoRefreshIntervalDefaultsToAutoWhenUnset() {
         let suiteName = UUID().uuidString
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -19,7 +51,7 @@ struct UsageStoreTests {
             startRefreshLoop: false
         )
 
-        #expect(store.autoRefreshInterval == .fiveMinutes)
+        #expect(store.autoRefreshInterval == .automatic)
     }
 
     @Test
@@ -67,7 +99,7 @@ struct UsageStoreTests {
         let previousClaude = makeSnapshot(.claude, fiveHourUsed: 20, weeklyUsed: 70)
         let previousCodex = makeSnapshot(.codex, fiveHourUsed: 5, weeklyUsed: 10)
         let claudeQueue = ProbeQueue([
-            makeSnapshot(.claude, fiveHourMessage: "HTTP 429 rate limit", weeklyMessage: "HTTP 429 rate limit", warning: "Not saved"),
+            .failure(.claude, error: UsageRateLimit(retryAt: nil), warning: "Not saved"),
         ])
         let codexQueue = ProbeQueue([
             makeSnapshot(.codex, fiveHourUsed: 11, weeklyUsed: 22),
@@ -87,7 +119,7 @@ struct UsageStoreTests {
 
         #expect(store.claude.fiveHour.usedPercentage == 20)
         #expect(store.claude.weekly.usedPercentage == 70)
-        #expect(store.claude.warning == "Not saved")
+        #expect(store.claude.warning?.contains("Not saved") == true)
         #expect(store.codex.fiveHour.usedPercentage == 11)
         #expect(store.codex.weekly.usedPercentage == 22)
         #expect(store.lastUpdated != nil)

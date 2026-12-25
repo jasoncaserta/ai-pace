@@ -57,7 +57,7 @@ struct ModelsTests {
 
     @Test
     func autoRefreshDefaults() {
-        #expect(AutoRefreshInterval.defaultValue == .fiveMinutes)
+        #expect(AutoRefreshInterval.defaultValue == .automatic)
         #expect(AutoRefreshInterval.manual.label == "Manual")
         #expect(AutoRefreshInterval.tenMinutes.label == "10 minutes")
         #expect(AutoRefreshInterval.thirtyMinutes.duration == 1800)

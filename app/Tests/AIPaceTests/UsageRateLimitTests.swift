@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+@testable import AIPace
+
+struct UsageRateLimitTests {
+    @Test
+    func detectsThrottleMessagesWithoutMistakingMissingLimitsForOne() {
+        let now = Date()
+        for message in ["HTTP 429", "Too many requests", "rate_limit_exceeded", "Rate limited"] {
+            #expect(UsageRateLimit.fromCLI(message) != nil)
+        }
+        #expect(UsageRateLimit.fromCLI("Codex rate limit response was missing result.rateLimits.") == nil)
+        #expect(UsageRateLimit.fromCLI("HTTP 429 Retry-After: 120", now: now)?.retryAt == now.addingTimeInterval(120))
+        #expect(UsageRateLimit.fromCLI("Rate limited. Retry in 3 minutes", now: now)?.retryAt == now.addingTimeInterval(180))
+    }
+
+    @Test
+    func codexServerReturnsThrottleDetails() async throws {
+        let lines = AsyncStream<String> { stream in
+            stream.yield(#"{"id":2,"error":{"code":429,"message":"Slow down","data":{"retryAfterSeconds":90}}}"#)
+            stream.finish()
+        }
+        let start = Date()
+        do {
+            _ = try await readResponse(withID: 2, from: lines)
+            Issue.record("Expected a rate limit")
+        } catch {
+            let result = ProviderSnapshot.failure(.codex, error: error)
+            #expect(result.isRateLimited)
+            let retry = try #require(result.retryAt)
+            #expect(retry >= start.addingTimeInterval(90))
+        }
+    }
+
+    @Test
+    func antigravityHandlesJSONAndStderr() throws {
+        let json = #"{"error":{"code":429,"message":"Too many requests","retry_after":60}}"#
+        #expect(throws: ProcessRunnerError.self) {
+            _ = try AntigravityProbe().parseSnapshot(Data(json.utf8))
+        }
+        let result = ProviderSnapshot.failure(.antigravity, error: ProcessRunnerError.terminated(1, json))
+        #expect(result.isRateLimited)
+        #expect(result.retryAt != nil)
+        #expect(result.warning != nil)
+    }
+
+    @Test
+    @MainActor
+    func manualAndAutoRefreshRespectEachCLIRetryTime() async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        func probe(_ provider: ProviderKind, delay: TimeInterval) -> ProbeStub {
+            ProbeStub(queue: ProbeQueue([
+                makeSnapshot(provider, fiveHourUsed: 100, weeklyUsed: 15, fiveHourReset: now.addingTimeInterval(-1)),
+                .failure(provider, error: ProcessRunnerError.rateLimited(UsageRateLimit(retryAt: now.addingTimeInterval(delay)))),
+                makeSnapshot(provider, fiveHourUsed: 1, weeklyUsed: 2)
+            ]))
+        }
+        let store = UsageStore(
+            claudeProbe: ProbeStub(queue: ProbeQueue([.loading(.claude)])),
+            codexProbe: probe(.codex, delay: 600),
+            antigravityProbe: probe(.antigravity, delay: 900),
+            notificationManager: NotificationManagerSpy(), userDefaults: defaults, startRefreshLoop: false
+        )
+        await store.refresh()
+        await store.refresh()
+        await store.refresh()
+        for provider in [ProviderKind.codex, .antigravity] {
+            let visible = try #require(store.visibleSnapshots.first { $0.provider == provider })
+            #expect(visible.isRateLimited)
+            #expect(visible.fiveHour.usedPercentage == nil)
+            #expect(visible.weekly.usedPercentage == 15)
+            #expect(store.agentStatus(for: provider).availability == .rateLimited)
+        }
+        await store.autoRefresh(now: now.addingTimeInterval(600))
+        #expect(store.codex.fiveHour.usedPercentage == 1)
+        #expect(!store.codex.isRateLimited)
+        #expect(store.antigravity.isRateLimited)
+        await store.autoRefresh(now: now.addingTimeInterval(900))
+        #expect(store.antigravity.fiveHour.usedPercentage == 1)
+        #expect(store.antigravity.warning == nil)
+    }
+}

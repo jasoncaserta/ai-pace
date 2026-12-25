@@ -77,6 +77,9 @@ struct StatusItemLabelView: View {
                     usageRow(snapshot.fiveHour, palette: palette)
                     usageRow(snapshot.weekly, palette: palette)
                 }
+                if snapshot.isRateLimited {
+                    Image(systemName: "clock")
+                }
                 let delta = WeeklyPacing.delta(for: snapshot.weekly, now: now)
                 paceLabel(WeeklyPacing.formattedDelta(for: snapshot.weekly, now: now) ?? "--",
                           delta: Int((delta ?? 0).rounded()), hugsContent: true)

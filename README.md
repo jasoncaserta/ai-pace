@@ -16,7 +16,8 @@ AIPace is a lightweight menu bar app that shows your current `5h` and `weekly` u
 - 📊 Claude, Codex, and Antigravity `5h` and `weekly` usage in one place
 - 🔐 Uses your existing local CLI login
 - 🔔 Optional notifications when a usage window refreshes
-- ⏱️ Refreshes every 5 minutes by default
+- ⏱️ Auto checks each provider every 5 minutes, backs off to 15 and then 30 minutes when usage is unchanged, and checks again just after a scheduled reset
+- A clock marks delayed usage updates. AIPace hides expired readings and respects provider retry times, even on manual refresh.
 - 🎨 Custom Claude, Codex, and Antigravity colors
 - 🧠 Pacing insights for the current usage window
 

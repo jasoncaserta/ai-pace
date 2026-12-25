@@ -30,6 +30,7 @@ final class UsageStore: ObservableObject {
     private let notificationManager: any NotificationManaging
     private let launchAtStartupManager: any LaunchAtStartupManaging
     private let userDefaults: UserDefaults
+    private var schedule = RefreshSchedule()
     private var refreshTask: Task<Void, Never>?
     private var screenObservers: Set<AnyCancellable> = []
     private var screensAreAsleep = false
@@ -83,7 +84,7 @@ final class UsageStore: ObservableObject {
     }
 
     var visibleSnapshots: [ProviderSnapshot] {
-        [claude, codex, antigravity].filter { $0.warning != nil || agentStatus(for: $0.provider).availability.showsInPopover }
+        [claude, codex, antigravity].filter { $0.warning != nil || agentStatus(for: $0.provider).availability.showsInPopover }.map { $0.forDisplay() }
     }
 
     var hasVisibleSnapshots: Bool {
@@ -92,44 +93,59 @@ final class UsageStore: ObservableObject {
 
     func refresh() async {
         guard !isRefreshing else { return }
+        await refresh(dueOnly: false, now: .now)
+        // A manual check can reveal an earlier reset than the sleeping loop expects.
+        if autoRefreshInterval == .automatic, refreshTask != nil {
+            startRefreshLoop()
+        }
+    }
+
+    private func refresh(dueOnly: Bool, now: Date) async {
+        guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
-        let previousClaude = claude
-        let previousCodex = codex
-        let previousAntigravity = antigravity
-
-        async let claudeSnapshot = claudeProbe.fetch()
-        async let codexSnapshot = codexProbe.fetch()
-        async let antigravitySnapshot = antigravityProbe.fetch()
-
-        let newClaude = await claudeSnapshot
-        let newCodex = await codexSnapshot
-        let newAntigravity = await antigravitySnapshot
+        let probes: [(ProviderKind, any ProviderSnapshotFetching)] = [
+            (.claude, claudeProbe), (.codex, codexProbe), (.antigravity, antigravityProbe)
+        ]
+        let snapshots = await withTaskGroup(of: ProviderSnapshot.self) { group in
+            for (provider, probe) in probes where !dueOnly || schedule.isDue(provider, at: now) {
+                // Claude checks its login during backoff and gates just the usage request.
+                if provider != .claude, let retry = snapshot(for: provider).retryAt, retry > now {
+                    continue
+                }
+                group.addTask { await probe.fetch() }
+            }
+            var results: [ProviderSnapshot] = []
+            for await result in group { results.append(result) }
+            return results
+        }
 
         // Cancelled probes report failures, which shouldn't replace good values.
         guard !Task.isCancelled else { return }
-
-        let (resolvedClaude, claudePreserved) = mergedSnapshot(previous: previousClaude, current: newClaude)
-        let (resolvedCodex, codexPreserved) = mergedSnapshot(previous: previousCodex, current: newCodex)
-        let (resolvedAntigravity, antigravityPreserved) = mergedSnapshot(previous: previousAntigravity, current: newAntigravity)
-
-        claude = resolvedClaude
-        codex = resolvedCodex
-        antigravity = resolvedAntigravity
-        if !claudePreserved || !codexPreserved || !antigravityPreserved {
-            lastUpdated = Date()
+        var updates: [(ProviderSnapshot, ProviderSnapshot)] = []
+        for current in snapshots {
+            let previous = snapshot(for: current.provider)
+            schedule.record(previous: previous, current: current, at: now)
+            let (resolved, preserved) = mergedSnapshot(previous: previous, current: current)
+            switch current.provider {
+            case .claude: claude = resolved
+            case .codex: codex = resolved
+            case .antigravity: antigravity = resolved
+            }
+            if !preserved { lastUpdated = Date() }
+            updates.append((previous, resolved))
         }
-
-        await notifyIfWindowRefreshed(previous: previousClaude, current: resolvedClaude)
-        await notifyIfWindowRefreshed(previous: previousCodex, current: resolvedCodex)
-        await notifyIfWindowRefreshed(previous: previousAntigravity, current: resolvedAntigravity)
+        for (previous, resolved) in updates {
+            await notifyIfWindowRefreshed(previous: previous, current: resolved)
+        }
     }
 
     func setAutoRefreshInterval(_ interval: AutoRefreshInterval) {
         guard autoRefreshInterval != interval else {
             return
         }
+        schedule = RefreshSchedule()
         autoRefreshInterval = interval
         userDefaults.set(interval.rawValue, forKey: autoRefreshIntervalDefaultsKey)
         startRefreshLoop()
@@ -192,6 +208,9 @@ final class UsageStore: ObservableObject {
 
     func agentStatus(for provider: ProviderKind) -> AgentStatus {
         let snapshot = snapshot(for: provider)
+        if snapshot.isRateLimited {
+            return AgentStatus(provider: provider, availability: .rateLimited, message: snapshot.warning)
+        }
         if snapshot.fiveHour.usedPercentage != nil || snapshot.weekly.usedPercentage != nil {
             return AgentStatus(provider: provider, availability: .available, message: nil)
         }
@@ -303,6 +322,8 @@ final class UsageStore: ObservableObject {
         preservedFailureCounts[current.provider, default: 0] += 1
         var preserved = previous
         preserved.warning = current.warning
+        preserved.isRateLimited = current.isRateLimited
+        preserved.retryAt = current.retryAt
         return (preserved, true)
     }
 
@@ -321,8 +342,7 @@ final class UsageStore: ObservableObject {
             return false
         }
 
-        let message = (current.fiveHour.message ?? current.weekly.message ?? "").lowercased()
-        if message.contains("http 429") || message.contains("rate limit") {
+        if current.isRateLimited {
             return true
         }
 
@@ -330,7 +350,7 @@ final class UsageStore: ObservableObject {
             return false
         }
 
-        return isTransientClaudeAuthFailure(message)
+        return isTransientClaudeAuthFailure((current.fiveHour.message ?? current.weekly.message ?? "").lowercased())
     }
 
     private func isTransientClaudeAuthFailure(_ message: String) -> Bool {
@@ -353,9 +373,6 @@ final class UsageStore: ObservableObject {
         if normalized.contains("session expired")
             || normalized.contains("authentication failed") {
             return AgentStatus(provider: .claude, availability: .sessionExpired, message: message)
-        }
-        if normalized.contains("http 429") || normalized.contains("rate limit") {
-            return AgentStatus(provider: .claude, availability: .rateLimited, message: message)
         }
 
         return AgentStatus(provider: .claude, availability: .error(message), message: message)
@@ -402,7 +419,11 @@ final class UsageStore: ObservableObject {
                 return
             }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(autoRefreshInterval.duration))
+                var wait = autoRefreshInterval.duration
+                if autoRefreshInterval == .automatic, !skippedRefresh, let next = schedule.nextCheck {
+                    wait = max(1, next.timeIntervalSinceNow)
+                }
+                try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled else {
                     break
                 }
@@ -411,13 +432,13 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func autoRefresh() async {
+    func autoRefresh(now: Date = .now) async {
         // Reset notifications rely on these refreshes, so keep going if any are enabled.
         guard !screensAreAsleep || !refreshNotificationKeys.isEmpty else {
             skippedRefresh = true
             return
         }
-        await refresh()
+        await refresh(dueOnly: autoRefreshInterval == .automatic, now: now)
     }
 
     /// Nobody can see the usage while the screens are off, so auto refresh waits until they wake.

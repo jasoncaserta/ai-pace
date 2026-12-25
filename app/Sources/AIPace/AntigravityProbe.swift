@@ -11,13 +11,7 @@ struct AntigravityProbe: Sendable {
             )
             return try parseSnapshot(Data(output.utf8))
         } catch {
-            let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ProviderSnapshot(
-                provider: .antigravity,
-                fiveHour: UsageWindow(kind: .fiveHour, usedPercentage: nil, resetsAt: nil, message: message),
-                weekly: UsageWindow(kind: .weekly, usedPercentage: nil, resetsAt: nil, message: message),
-                detail: nil
-            )
+            return .failure(.antigravity, error: error)
         }
     }
 
@@ -29,6 +23,9 @@ struct AntigravityProbe: Sendable {
                 group.buckets.contains { $0.id.hasPrefix("gemini-") }
             })
         else {
+            if let limit = UsageRateLimit.fromCLI(String(decoding: data, as: UTF8.self)) {
+                throw ProcessRunnerError.rateLimited(limit)
+            }
             throw ProcessRunnerError.invalidResponse("Antigravity usage response was missing the Gemini quota.")
         }
 

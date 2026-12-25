@@ -5,6 +5,7 @@ enum ProcessRunnerError: LocalizedError {
     case terminated(Int32, String)
     case timedOut(String)
     case invalidResponse(String)
+    case rateLimited(UsageRateLimit)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum ProcessRunnerError: LocalizedError {
             // Keep what it said, which may be the reason, such as a sign-in prompt.
             let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
             return output.isEmpty ? "Took too long to respond." : "Took too long to respond: \(output)"
+        case .rateLimited(let limit):
+            return limit.errorDescription
         case .invalidResponse(let message):
             return message
         }

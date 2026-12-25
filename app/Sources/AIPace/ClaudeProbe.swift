@@ -4,6 +4,7 @@ struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
     private let accountInfoResolver: ClaudeAccountInfoResolver
     private let apiClient: ClaudeAPIClient
+    private let usageRequests = ClaudeUsageRequests()
     private let unsavedLogin = UnsavedClaudeLogin()
 
     init(
@@ -52,14 +53,14 @@ struct ClaudeProbe: Sendable {
 
             let usage: ClaudeUsageResponse
             do {
-                usage = try await apiClient.fetchUsage(credentials.oauth.accessToken)
+                usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
             } catch let error as ProcessRunnerError {
                 if shouldRetryAfterAuthenticationError(error),
                    credentials.source != .environment,
                    credentials.oauth.refreshToken != nil {
                     credentials = try await renew(credentials, replacing: &stored)
                     saveWarning = await unsavedLogin.warning
-                    usage = try await apiClient.fetchUsage(credentials.oauth.accessToken)
+                    usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
                 } else {
                     throw error
                 }
@@ -82,14 +83,7 @@ struct ClaudeProbe: Sendable {
                 warning: saveWarning
             )
         } catch {
-            let message = error.localizedDescription
-            return ProviderSnapshot(
-                provider: .claude,
-                fiveHour: UsageWindow(kind: .fiveHour, usedPercentage: nil, resetsAt: nil, message: message),
-                weekly: UsageWindow(kind: .weekly, usedPercentage: nil, resetsAt: nil, message: message),
-                detail: nil,
-                warning: saveWarning
-            )
+            return .failure(.claude, error: error, warning: saveWarning)
         }
     }
 
@@ -186,6 +180,7 @@ struct ClaudeProbe: Sendable {
     static func liveFetchUsage(with accessToken: String) async throws -> ClaudeUsageResponse {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("Bearer \(accessToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -202,11 +197,16 @@ struct ClaudeProbe: Sendable {
             switch http.statusCode {
             case 200 ..< 300:
                 return try JSONDecoder().decode(ClaudeUsageResponse.self, from: data)
+            case 429:
+                let delay = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                throw UsageRateLimit(retryAt: delay.flatMap { $0.isFinite && $0 > 0 ? Date().addingTimeInterval($0) : nil })
             case 401, 403:
                 throw ProcessRunnerError.invalidResponse("Claude authentication failed.")
             default:
                 throw ProcessRunnerError.invalidResponse("Claude usage endpoint returned HTTP \(http.statusCode).")
             }
+        } catch let limit as UsageRateLimit {
+            throw limit
         } catch let error as ProcessRunnerError {
             throw error
         } catch {
@@ -286,6 +286,22 @@ private actor UnsavedClaudeLogin {
             return nil
         }
         return renewed
+    }
+}
+
+// Only pause usage requests. The login may still need to be renewed.
+actor ClaudeUsageRequests {
+    private var limit: UsageRateLimit?
+
+    func fetch(_ token: String, using client: ClaudeAPIClient, now: Date = .now) async throws -> ClaudeUsageResponse {
+        if let limit, let retryAt = limit.retryAt, retryAt > now { throw limit }
+        limit = nil
+        do {
+            return try await client.fetchUsage(token)
+        } catch let error as UsageRateLimit {
+            limit = error
+            throw error
+        }
     }
 }
 
