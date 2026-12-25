@@ -125,7 +125,18 @@ final class UsageStore: ObservableObject {
                 }
             }
             var results: [ProviderSnapshot] = []
-            for await result in group {
+            for await var result in group {
+                // Another provider's success must never advance this timestamp.
+                let successKey = "usageLastSuccess.\(result.provider.rawValue)"
+                if result.isRateLimited {
+                    if let last = userDefaults.object(forKey: successKey) as? Date, let warning = result.warning {
+                        let style: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(last) ? .omitted : .abbreviated
+                        result.warning = "Updated \(last.formatted(date: style, time: .shortened)) · \(warning)"
+                    }
+                } else if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
+                    userDefaults.set(Date(), forKey: successKey)
+                }
+
                 // Save each deadline as soon as it arrives, even if a slower probe is still running.
                 let key = "usageRetryAt.\(result.provider.rawValue)"
                 let saved = userDefaults.object(forKey: key) as? Date

@@ -5,6 +5,32 @@ import Testing
 struct UsageRateLimitTests {
     @Test
     @MainActor
+    func lastSuccessfulUpdateSurvivesRestartAndIsProviderSpecific() async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let retry = Date().addingTimeInterval(3600)
+        func store(_ claude: ProviderSnapshot) -> UsageStore {
+            UsageStore(
+                claudeProbe: ProbeStub(queue: ProbeQueue([claude])),
+                codexProbe: ProbeStub(queue: ProbeQueue([.failure(.codex, error: UsageRateLimit(retryAt: retry))])),
+                antigravityProbe: ProbeStub(queue: ProbeQueue([.loading(.antigravity)])),
+                notificationManager: NotificationManagerSpy(), userDefaults: defaults, startRefreshLoop: false
+            )
+        }
+        await store(makeSnapshot(.claude, fiveHourUsed: 0)).refresh()
+        let restarted = store(.failure(.claude, error: UsageRateLimit(retryAt: retry)))
+        await restarted.refresh()
+        let warning = try #require(restarted.claude.warning)
+        #expect(warning.hasPrefix("Updated "))
+        #expect(warning.contains(retry.formatted(date: .omitted, time: .shortened)))
+        #expect(restarted.codex.warning?.contains("Updated ") == false)
+        await restarted.refresh()
+        #expect(restarted.claude.warning == warning)
+    }
+
+    @Test
+    @MainActor
     func restartPreservesRetryTimesUntilExpiry() async {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
