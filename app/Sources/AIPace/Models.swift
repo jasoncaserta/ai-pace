@@ -248,6 +248,7 @@ struct ProviderSnapshot {
     var warning: String?
     var isRateLimited = false
     var retryAt: Date?
+    var loginRenewalAt: Date?
 
     // Keep the original windows for reset notifications after polling resumes.
     func forDisplay(now: Date = .now) -> ProviderSnapshot {

@@ -27,6 +27,7 @@ struct UsageStoreTests {
         #expect(displayed.fiveHour.resetsAt == nil)
         #expect(displayed.weekly.usedPercentage == 14)
         #expect(store.claude.fiveHour.usedPercentage == 100)
+        #expect(store.menuBarTitle.contains("--/14"))
 
         await store.refresh()
         #expect(!store.claude.isRateLimited)

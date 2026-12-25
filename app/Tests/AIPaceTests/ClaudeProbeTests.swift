@@ -37,6 +37,7 @@ struct ClaudeProbeTests {
         )
         let snapshot = await probe.fetch()
         #expect(snapshot.isRateLimited)
+        #expect(snapshot.loginRenewalAt != nil)
         #expect(snapshot.warning?.contains(retry.formatted(date: .omitted, time: .shortened)) == true)
         #expect(snapshot.fiveHour.usedPercentage == nil)
     }
@@ -99,6 +100,7 @@ struct ClaudeProbeTests {
         ).fetch()
 
         #expect(snapshot.provider == .claude)
+        #expect(snapshot.loginRenewalAt == Date(timeIntervalSince1970: (9999999999999 - 300000) / 1000.0))
         #expect(snapshot.fiveHour.usedPercentage == 25)
         #expect(snapshot.weekly.usedPercentage == 60)
         #expect(snapshot.detail == "Max · Ada Lovelace")

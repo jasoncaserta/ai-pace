@@ -169,9 +169,13 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
         Timer.publish(every: 60, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
-                if MenuBarDisplayMode.current() == .bars {
-                    self?.updateButtonTitle()
+                guard let self else { return }
+                let limited = store.claude.isRateLimited || store.codex.isRateLimited || store.antigravity.isRateLimited
+                if limited || MenuBarDisplayMode.current() == .bars {
+                    updateButtonTitle()
                 }
+                // Re-evaluate expired cached windows even in Manual mode.
+                if limited { store.objectWillChange.send() }
             }
             .store(in: &cancellables)
 

@@ -9,6 +9,19 @@ struct UsageRateLimit: LocalizedError {
         return message + " Retrying after " + retryAt.formatted(date: .omitted, time: .shortened) + "."
     }
 
+    static func retryDate(_ value: String?, now: Date = .now) -> Date? {
+        guard let value else { return nil }
+        if let seconds = Double(value) {
+            return seconds.isFinite && seconds > 0 ? now.addingTimeInterval(seconds) : nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let date = formatter.date(from: value), date > now else { return nil }
+        return date
+    }
+
     // The CLIs can report a status code, a message, or both. A reference to the
     // rate limits endpoint alone (e.g. a malformed response) isn't throttling.
     static func fromCLI(_ message: String, now: Date = .now) -> Self? {

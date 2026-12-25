@@ -4,6 +4,17 @@ import Testing
 
 struct RefreshScheduleTests {
     @Test
+    func flatUsageDoesNotDelayLoginRenewal() {
+        let start = Date()
+        var schedule = RefreshSchedule()
+        var snapshot = makeSnapshot(.claude, fiveHourUsed: 20)
+        snapshot.loginRenewalAt = start.addingTimeInterval(1260)
+        schedule.record(previous: .loading(.claude), current: snapshot, at: start)
+        schedule.record(previous: snapshot, current: snapshot, at: start.addingTimeInterval(1200))
+        #expect(schedule.nextCheck == snapshot.loginRenewalAt)
+    }
+
+    @Test
     func backsOffWhenFlatAndSpeedsUpAfterACoupon() {
         var schedule = RefreshSchedule()
         let start = Date()

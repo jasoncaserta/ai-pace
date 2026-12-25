@@ -4,6 +4,14 @@ import Testing
 
 struct UsageRateLimitTests {
     @Test
+    func retryAfterSupportsBothHTTPFormats() {
+        let now = Date(timeIntervalSince1970: 0)
+        #expect(UsageRateLimit.retryDate("120", now: now) == now.addingTimeInterval(120))
+        #expect(UsageRateLimit.retryDate("Thu, 01 Jan 1970 00:02:00 GMT", now: now) == now.addingTimeInterval(120))
+        #expect(UsageRateLimit.retryDate("invalid", now: now) == nil)
+    }
+
+    @Test
     func detectsThrottleMessagesWithoutMistakingMissingLimitsForOne() {
         let now = Date()
         for message in ["HTTP 429", "Too many requests", "rate_limit_exceeded", "Rate limited"] {

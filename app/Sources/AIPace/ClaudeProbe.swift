@@ -19,6 +19,7 @@ struct ClaudeProbe: Sendable {
 
     func fetch() async -> ProviderSnapshot {
         var saveWarning = await unsavedLogin.warning
+        var loginRenewalAt: Date?
         do {
             let accountInfo = accountInfoResolver.resolve()
             let resolution = credentialLoader.resolveCredentials()
@@ -51,6 +52,9 @@ struct ClaudeProbe: Sendable {
                 }
             }
 
+            if credentials.source != .environment, credentials.oauth.refreshToken != nil {
+                loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
+            }
             let usage: ClaudeUsageResponse
             do {
                 usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
@@ -60,6 +64,7 @@ struct ClaudeProbe: Sendable {
                    credentials.oauth.refreshToken != nil {
                     credentials = try await renew(credentials, replacing: &stored)
                     saveWarning = await unsavedLogin.warning
+                    loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
                     usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
                 } else {
                     throw error
@@ -80,10 +85,13 @@ struct ClaudeProbe: Sendable {
                     message: usage.sevenDay == nil ? "No weekly limit returned." : nil
                 ),
                 detail: detailText(from: credentials, accountInfo: accountInfo),
-                warning: saveWarning
+                warning: saveWarning,
+                loginRenewalAt: loginRenewalAt
             )
         } catch {
-            return .failure(.claude, error: error, warning: saveWarning)
+            var failure = ProviderSnapshot.failure(.claude, error: error, warning: saveWarning)
+            failure.loginRenewalAt = loginRenewalAt
+            return failure
         }
     }
 
@@ -198,8 +206,8 @@ struct ClaudeProbe: Sendable {
             case 200 ..< 300:
                 return try JSONDecoder().decode(ClaudeUsageResponse.self, from: data)
             case 429:
-                let delay = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                throw UsageRateLimit(retryAt: delay.flatMap { $0.isFinite && $0 > 0 ? Date().addingTimeInterval($0) : nil })
+                let retry = http.value(forHTTPHeaderField: "Retry-After")
+                throw UsageRateLimit(retryAt: UsageRateLimit.retryDate(retry))
             case 401, 403:
                 throw ProcessRunnerError.invalidResponse("Claude authentication failed.")
             default:

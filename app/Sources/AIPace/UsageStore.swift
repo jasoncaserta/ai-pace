@@ -78,6 +78,8 @@ final class UsageStore: ObservableObject {
     }
 
     var menuBarTitle: String {
+        let claude = self.claude.forDisplay()
+        let codex = self.codex.forDisplay()
         let claudeName = ProviderDisplayName.displayName(for: .claude, userDefaults: userDefaults)
         let codexName = ProviderDisplayName.displayName(for: .codex, userDefaults: userDefaults)
         return "\(claudeName) \(compactValue(for: claude.fiveHour))/\(compactValue(for: claude.weekly))  \(codexName) \(compactValue(for: codex.fiveHour))/\(compactValue(for: codex.weekly))"
@@ -324,6 +326,7 @@ final class UsageStore: ObservableObject {
         preserved.warning = current.warning
         preserved.isRateLimited = current.isRateLimited
         preserved.retryAt = current.retryAt
+        preserved.loginRenewalAt = current.loginRenewalAt
         return (preserved, true)
     }
 

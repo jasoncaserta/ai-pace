@@ -30,6 +30,9 @@ struct RefreshSchedule {
         default: .fiveMinutes
         }
         var next = now.addingTimeInterval(interval.duration)
+        if let renewal = current.loginRenewalAt, renewal > now {
+            next = min(next, renewal)
+        }
         // Keep checking the login during backoff. ClaudeUsageRequests holds off on the usage call.
         if let retry = current.retryAt, retry > now {
             next = provider == .claude ? min(next, retry) : retry
