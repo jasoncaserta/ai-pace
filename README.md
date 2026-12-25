@@ -68,10 +68,10 @@ AIPace finds your Claude credentials by checking these locations in order:
 
 Claude can block its usage endpoint for hours after a couple of requests. So while T3 Code checks the same Claude email and workspace, AIPace doesn't call it, even on manual refresh. It uses the newest of:
 
-- The usage Claude reports with each reply in a T3 thread, from `~/.t3/userdata/logs/provider`. Marked as delayed after an hour.
-- T3's own usage check, from `~/.t3/caches/claudeAgent.json`. Marked as delayed after 10 minutes.
+- The usage Claude reports with each reply in a T3 thread, from `~/.t3/userdata/logs/provider`. Counted only if its weekly reset matches this account, and marked as delayed after an hour.
+- T3's own usage check or the Claude CLI's last reading, from `~/.t3/caches/claudeAgent.json` and `~/.claude.json`. Marked as delayed after 10 minutes.
 
-If T3 stops checking for 20 minutes, AIPace resumes direct checks subject to any saved retry deadline. Login renewal continues independently. Environment tokens always use direct checks.
+If T3 has no check and no matching reply for 20 minutes, AIPace resumes direct checks subject to any saved retry deadline. Login renewal continues independently. Environment tokens always use direct checks.
 
 Claude endpoints:
 

@@ -5,7 +5,17 @@ struct ClaudeAccountInfo: Sendable, Equatable {
     let displayName: String?
     let organizationName: String?
     let organizationID: String?
-    var usageFetchedAt: Date?
+    /// The Claude CLI's last usage answer for this account.
+    var usage: Usage?
+
+    struct Usage: Sendable, Equatable {
+        struct Window: Sendable, Equatable {
+            let usedPercent: Double
+            let resetsAt: String?
+        }
+        let date: Date
+        let windows: [String: Window]
+    }
 }
 
 struct ClaudeAccountInfoResolver {
@@ -34,9 +44,18 @@ struct ClaudeAccountInfoResolver {
             return nil
         }
 
-        let fetchedAt = (root["cachedUsageUtilization"] as? [String: Any])?["fetchedAtMs"] as? Double
+        var usage: ClaudeAccountInfo.Usage?
+        if let cached = root["cachedUsageUtilization"] as? [String: Any],
+           let accountID = oauthAccount["accountUuid"] as? String, cached["accountUuid"] as? String == accountID,
+           let fetchedAt = cached["fetchedAtMs"] as? Double,
+           let windows = cached["utilization"] as? [String: Any] {
+            usage = .init(date: Date(timeIntervalSince1970: fetchedAt / 1000), windows: windows.compactMapValues {
+                guard let window = $0 as? [String: Any], let used = window["utilization"] as? Double else { return nil }
+                return .init(usedPercent: used, resetsAt: window["resets_at"] as? String)
+            })
+        }
         return ClaudeAccountInfo(email: email, displayName: displayName, organizationName: organizationName,
                                  organizationID: oauthAccount["organizationUuid"] as? String,
-                                 usageFetchedAt: fetchedAt.map { Date(timeIntervalSince1970: $0 / 1000) })
+                                 usage: usage)
     }
 }

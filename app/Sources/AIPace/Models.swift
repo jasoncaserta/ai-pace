@@ -251,6 +251,7 @@ struct ProviderSnapshot {
     var loginRenewalAt: Date?
     var sharedUsageAt: Date?
     var waitingForT3 = false
+    static let waitingForT3Warning = "Waiting for T3 Code."
     var isDelayed: Bool { isRateLimited || waitingForT3 }
 
     // Keep the original windows for reset notifications after polling resumes.

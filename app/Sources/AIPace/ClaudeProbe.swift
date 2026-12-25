@@ -8,6 +8,7 @@ struct ClaudeProbe: Sendable {
     private let apiClient: ClaudeAPIClient
     private let usageRequests = ClaudeUsageRequests()
     private let unsavedLogin = UnsavedClaudeLogin()
+    let t3Match = T3AccountMatch()
 
     init(
         credentialLoader: ClaudeCredentialLoader = ClaudeCredentialLoader(),
@@ -66,7 +67,7 @@ struct ClaudeProbe: Sendable {
                 loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
             }
             // Keep renewal independent of which app owns the usage request.
-            if credentials.source != .environment, var shared = sharedUsage(for: accountInfo) {
+            if credentials.source != .environment, var shared = await sharedUsage(for: accountInfo) {
                 shared.loginRenewalAt = loginRenewalAt
                 shared.warning = [saveWarning, shared.warning].compactMap { $0 }.joined(separator: " ").nilIfEmpty
                 return shared
@@ -386,7 +387,7 @@ struct ClaudeRefreshErrorResponse: Decodable, Sendable {
     let error: String?
 }
 
-private extension String {
+extension String {
     var nilIfEmpty: String? {
         isEmpty ? nil : self
     }

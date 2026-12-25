@@ -39,7 +39,7 @@ struct T3ClaudeUsageTests {
             accountInfoResolver: ClaudeAccountInfoResolver(configURL: config), t3CacheURL: cache, t3LogsURL: logs,
             apiClient: ClaudeAPIClient(fetchUsage: { _ in
                 await calls.increment()
-                return ClaudeUsageResponse(fiveHour: ClaudeQuotaData(utilization: 4, resetsAt: nil), sevenDay: nil)
+                return ClaudeUsageResponse(fiveHour: ClaudeQuotaData(utilization: 4, resetsAt: Date.now.addingTimeInterval(9000).ISO8601Format()), sevenDay: nil)
             })
         )
         let store = UsageStore(claudeProbe: probe,
@@ -59,8 +59,20 @@ struct T3ClaudeUsageTests {
         #expect(!store.claude.isDelayed)
         #expect(store.claude.fiveHour.usedPercentage == 100)
         // The CLI answered T3 from a reading fetched long before T3's own timestamp.
-        try Data(#"{"oauthAccount":{"emailAddress":"me@example.com","organizationUuid":"org"},"cachedUsageUtilization":{"fetchedAtMs":\#(Int(now.timeIntervalSince1970 - 1800) * 1000)}}"#.utf8).write(to: config)
+        func writeConfig(age: Double, used: Double = 100) throws {
+            try Data("""
+            {"oauthAccount":{"accountUuid":"a","emailAddress":"me@example.com","organizationUuid":"org"},
+             "cachedUsageUtilization":{"accountUuid":"a","fetchedAtMs":\(Int(now.timeIntervalSince1970 - age) * 1000),"utilization":{
+               "five_hour":{"utilization":\(used),"resets_at":null},"extra":null,
+               "seven_day":{"utilization":33,"resets_at":"\(now.addingTimeInterval(3600).ISO8601Format())"}}}}
+            """.utf8).write(to: config)
+        }
+        try writeConfig(age: 1800)
         #expect(await probe.fetch().sharedUsageAt == now.addingTimeInterval(-1800))
+        // T3 hasn't picked up the CLI's newer reading, whose unused window has no reset.
+        try writeConfig(age: 30, used: 0)
+        #expect(await probe.fetch().fiveHour.usedPercentage == 0)
+        try writeConfig(age: 1800)
         // A live session reading is newer, but only counts for the same account's week.
         let log = logs.appendingPathComponent("events.a.log")
         func writeLive(weekResetIn: Double) throws {
@@ -79,6 +91,16 @@ struct T3ClaudeUsageTests {
         #expect(live.fiveHour.usedPercentage == 12)
         #expect(live.weekly.usedPercentage == 34)
         #expect(!live.isDelayed)
+        // T3 pauses its checks while the Mac is locked, but threads keep running.
+        try writeCache(age: 3600, health: 1800)
+        #expect(await probe.fetch().fiveHour.usedPercentage == 12)
+        // Without a known weekly reset, the reading could be another account's.
+        try Data(#"{"oauthAccount":{"emailAddress":"me@example.com","organizationUuid":"org"}}"#.utf8).write(to: config)
+        try Data(#"{"enabled":true,"checkedAt":"\#(now.ISO8601Format())","auth":{"status":"authenticated","email":"me@example.com","workspaceId":"org"}}"#.utf8).write(to: cache)
+        #expect(await probe.fetch().fiveHour.usedPercentage == nil)
+        // T3 omits the account around login renewal.
+        try Data(#"{"enabled":true,"checkedAt":"\#(now.ISO8601Format())","auth":{"status":"authenticated"}}"#.utf8).write(to: cache)
+        #expect(await probe.fetch().waitingForT3)
         try FileManager.default.removeItem(at: log)
         try writeCache(age: 3600, health: 1800)
         await store.refresh()
@@ -87,6 +109,12 @@ struct T3ClaudeUsageTests {
         defaults.removeObject(forKey: "usageRetryAt.Claude")
         await store.refresh()
         #expect(store.claude.fiveHour.usedPercentage == 4)
+        // An older shared reading must not make a fresh direct one look delayed.
+        try writeCache(age: 60, resetIn: 500)
+        await store.refresh()
+        #expect(store.claude.fiveHour.usedPercentage == 4)
+        #expect(!store.claude.isDelayed)
+        #expect(store.agentStatus(for: .claude).availability == .available)
         try writeCache(age: 60, workspace: "other")
         _ = await probe.fetch()
         try writeCache(age: 60, email: "other@example.com")

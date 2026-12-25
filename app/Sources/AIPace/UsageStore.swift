@@ -134,8 +134,21 @@ final class UsageStore: ObservableObject {
                     result.fiveHour = .placeholder(.fiveHour, message: "—")
                     result.weekly = .placeholder(.weekly, message: "—")
                     result.sharedUsageAt = nil
-                    result.waitingForT3 = true
-                    result.warning = result.warning ?? "Waiting for T3 Code."
+                    if let data = userDefaults.data(forKey: "usageWindows.\(result.provider.rawValue)"),
+                       let windows = try? PropertyListDecoder().decode([CachedUsageWindow].self, from: data) {
+                        for window in windows {
+                            switch window.kind {
+                            case .fiveHour: result.fiveHour = window.value
+                            case .weekly: result.weekly = window.value
+                            }
+                            result.sharedUsageAt = last
+                        }
+                    }
+                    let waiting = ProviderSnapshot.waitingForT3Warning
+                    let other = result.warning?.replacingOccurrences(of: waiting, with: "").trimmingCharacters(in: .whitespaces).nilIfEmpty
+                    result.waitingForT3 = result.sharedUsageAt == nil || now.timeIntervalSince(last) > 600
+                        || [result.fiveHour, result.weekly].contains { ($0.resetsAt ?? .distantFuture) <= now }
+                    result.warning = result.waitingForT3 ? [other, waiting].compactMap { $0 }.joined(separator: " ") : other
                 }
                 if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
                     let timestamp = result.sharedUsageAt ?? Date()
@@ -266,7 +279,8 @@ final class UsageStore: ObservableObject {
     func agentStatus(for provider: ProviderKind) -> AgentStatus {
         let snapshot = snapshot(for: provider)
         if snapshot.waitingForT3 {
-            return AgentStatus(provider: provider, availability: .loading, message: snapshot.warning)
+            let hasUsage = snapshot.fiveHour.usedPercentage != nil || snapshot.weekly.usedPercentage != nil
+            return AgentStatus(provider: provider, availability: hasUsage ? .available : .loading, message: snapshot.warning)
         }
         if snapshot.isRateLimited {
             return AgentStatus(provider: provider, availability: .rateLimited, message: snapshot.warning)
