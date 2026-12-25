@@ -4,9 +4,8 @@ struct UsageRateLimit: LocalizedError {
     let retryAt: Date?
 
     var errorDescription: String? {
-        let message = "Usage updates are rate limited. Figures may be stale."
-        guard let retryAt else { return message }
-        return message + " Retrying after " + retryAt.formatted(date: .omitted, time: .shortened) + "."
+        guard let retryAt else { return "Rate limited. Usage may be stale." }
+        return "Rate limited. Retry after \(retryAt.formatted(date: .omitted, time: .shortened))."
     }
 
     static func retryDate(_ value: String?, now: Date = .now) -> Date? {
@@ -60,8 +59,10 @@ extension ProviderSnapshot {
         let limit: UsageRateLimit?
         if case ProcessRunnerError.rateLimited(let value) = error {
             limit = value
+        } else if let value = error as? UsageRateLimit {
+            limit = value
         } else if provider == .claude {
-            limit = error as? UsageRateLimit
+            limit = nil
         } else {
             limit = UsageRateLimit.fromCLI(description)
         }

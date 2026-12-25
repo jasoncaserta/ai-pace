@@ -4,6 +4,38 @@ import Testing
 
 struct UsageRateLimitTests {
     @Test
+    @MainActor
+    func restartPreservesRetryTimesUntilExpiry() async {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let retry = Date().addingTimeInterval(600)
+        let counter = ProbeCounter()
+        func store(limited: Bool) -> UsageStore {
+            func probe(_ provider: ProviderKind) -> CountingProbe {
+                let result = limited ? ProviderSnapshot.failure(provider, error: UsageRateLimit(retryAt: retry))
+                    : makeSnapshot(provider, fiveHourUsed: 5)
+                return CountingProbe(snapshot: result, counter: counter)
+            }
+            return UsageStore(
+                claudeProbe: probe(.claude), codexProbe: probe(.codex), antigravityProbe: probe(.antigravity),
+                notificationManager: NotificationManagerSpy(), userDefaults: defaults, startRefreshLoop: false
+            )
+        }
+        await store(limited: true).refresh()
+        let restarted = store(limited: false)
+        await restarted.autoRefresh()
+        await restarted.refresh()
+        #expect(await counter.value() == 3)
+        #expect(restarted.visibleSnapshots.filter(\.isRateLimited).count == 3)
+        await restarted.autoRefresh(now: retry.addingTimeInterval(1))
+        #expect(await counter.value() == 6)
+        #expect(restarted.visibleSnapshots.allSatisfy { !$0.isRateLimited })
+        await store(limited: false).refresh()
+        #expect(await counter.value() == 9)
+    }
+
+    @Test
     func retryAfterSupportsBothHTTPFormats() {
         let now = Date(timeIntervalSince1970: 0)
         #expect(UsageRateLimit.retryDate("120", now: now) == now.addingTimeInterval(120))

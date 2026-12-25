@@ -965,7 +965,7 @@ struct Loc {
             }
         case (_, .rateLimited):
             switch lang {
-            case .english: return "The usage API is temporarily rate limited. Data will update on the next successful refresh."
+            case .english: return "Usage updates are rate limited."
             case .spanish: return "La API de uso está temporalmente limitada. Los datos se actualizarán en la próxima actualización exitosa."
             case .french: return "L'API d'utilisation est temporairement limitée. Les données seront mises à jour lors du prochain rafraîchissement réussi."
             case .german: return "Die Nutzungs-API ist vorübergehend gedrosselt. Daten werden beim nächsten erfolgreichen Abruf aktualisiert."

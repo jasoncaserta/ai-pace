@@ -4,6 +4,21 @@ import Testing
 
 struct ClaudeProbeTests {
     @Test
+    func restoredCooldownStillAllowsLoginRenewal() async throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeLogin("old", expired: true, in: home.appendingPathComponent(".claude"))
+        let loader = ClaudeCredentialLoader(homeDirectory: home, environment: [:], keychainLoadOverride: .success(nil))
+        let renewals = ProbeCounter()
+        let probe = makeRenewingProbe(loader: loader, homeDirectory: home, refreshes: renewals)
+        let retry = Date().addingTimeInterval(900)
+        let result = await probe.fetch(usageBlockedUntil: retry)
+        #expect(await renewals.value() == 1)
+        #expect(result.retryAt == retry)
+        #expect(result.fiveHour.usedPercentage == nil)
+    }
+
+    @Test
     func respectsRetryAfterAndResumesUsageRequests() async throws {
         let requests = ClaudeUsageRequests()
         let calls = ProbeCounter()

@@ -112,14 +112,30 @@ final class UsageStore: ObservableObject {
         ]
         let snapshots = await withTaskGroup(of: ProviderSnapshot.self) { group in
             for (provider, probe) in probes where !dueOnly || schedule.isDue(provider, at: now) {
-                // Claude checks its login during backoff and gates just the usage request.
-                if provider != .claude, let retry = snapshot(for: provider).retryAt, retry > now {
-                    continue
+                let key = "usageRetryAt.\(provider.rawValue)"
+                if let retry = userDefaults.object(forKey: key) as? Date, retry > now {
+                    // Claude can still renew the login shared with T3 during a usage cooldown.
+                    if let claude = probe as? ClaudeProbe {
+                        group.addTask { await claude.fetch(usageBlockedUntil: retry) }
+                    } else {
+                        group.addTask { .failure(provider, error: UsageRateLimit(retryAt: retry)) }
+                    }
+                } else {
+                    group.addTask { await probe.fetch() }
                 }
-                group.addTask { await probe.fetch() }
             }
             var results: [ProviderSnapshot] = []
-            for await result in group { results.append(result) }
+            for await result in group {
+                // Save each deadline as soon as it arrives, even if a slower probe is still running.
+                let key = "usageRetryAt.\(result.provider.rawValue)"
+                let saved = userDefaults.object(forKey: key) as? Date
+                if let retry = result.retryAt, retry > now, saved != retry {
+                    userDefaults.set(retry, forKey: key)
+                } else if let saved, saved <= now {
+                    userDefaults.removeObject(forKey: key)
+                }
+                results.append(result)
+            }
             return results
         }
 

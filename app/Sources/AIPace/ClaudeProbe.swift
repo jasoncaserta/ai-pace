@@ -18,6 +18,10 @@ struct ClaudeProbe: Sendable {
     }
 
     func fetch() async -> ProviderSnapshot {
+        await fetch(usageBlockedUntil: nil)
+    }
+
+    func fetch(usageBlockedUntil: Date?) async -> ProviderSnapshot {
         var saveWarning = await unsavedLogin.warning
         var loginRenewalAt: Date?
         do {
@@ -55,6 +59,7 @@ struct ClaudeProbe: Sendable {
             if credentials.source != .environment, credentials.oauth.refreshToken != nil {
                 loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
             }
+            if let usageBlockedUntil { throw UsageRateLimit(retryAt: usageBlockedUntil) }
             let usage: ClaudeUsageResponse
             do {
                 usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
