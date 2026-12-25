@@ -4,6 +4,60 @@ import Testing
 
 struct ClaudeProbeTests {
     @Test
+    func restoredCooldownStillAllowsLoginRenewal() async throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeLogin("old", expired: true, in: home.appendingPathComponent(".claude"))
+        let loader = ClaudeCredentialLoader(homeDirectory: home, environment: [:], keychainLoadOverride: .success(nil))
+        let renewals = ProbeCounter()
+        let probe = makeRenewingProbe(loader: loader, homeDirectory: home, refreshes: renewals)
+        let retry = Date().addingTimeInterval(900)
+        let result = await probe.fetch(usageBlockedUntil: retry)
+        #expect(await renewals.value() == 1)
+        #expect(result.retryAt == retry)
+        #expect(result.fiveHour.usedPercentage == nil)
+    }
+
+    @Test
+    func respectsRetryAfterAndResumesUsageRequests() async throws {
+        let requests = ClaudeUsageRequests()
+        let calls = ProbeCounter()
+        let now = Date()
+        let retry = now.addingTimeInterval(3000)
+        let client = ClaudeAPIClient(fetchUsage: { _ in
+            await calls.increment()
+            if await calls.value() == 1 { throw UsageRateLimit(retryAt: retry) }
+            return ClaudeUsageResponse(fiveHour: ClaudeQuotaData(utilization: 2, resetsAt: nil), sevenDay: nil)
+        })
+        for date in [now, retry.addingTimeInterval(-1)] {
+            await #expect(throws: UsageRateLimit.self) {
+                try await requests.fetch("token", using: client, now: date)
+            }
+        }
+        #expect(await calls.value() == 1)
+        let usage = try await requests.fetch("token", using: client, now: retry)
+        #expect(usage.fiveHour?.utilization == 2)
+    }
+
+    @Test
+    func rateLimitedProbeReportsRetryTimeWithoutUsage() async throws {
+        let home = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeLogin("token", expired: false, in: home.appendingPathComponent(".claude"))
+        let retry = Date().addingTimeInterval(3000)
+        let probe = ClaudeProbe(
+            credentialLoader: ClaudeCredentialLoader(homeDirectory: home, environment: [:], keychainLoadOverride: .success(nil)),
+            accountInfoResolver: ClaudeAccountInfoResolver(configURL: home.appendingPathComponent(".missing")),
+            apiClient: ClaudeAPIClient(fetchUsage: { _ in throw UsageRateLimit(retryAt: retry) })
+        )
+        let snapshot = await probe.fetch()
+        #expect(snapshot.isRateLimited)
+        #expect(snapshot.loginRenewalAt != nil)
+        #expect(snapshot.warning?.contains(retry.formatted(date: .omitted, time: .shortened)) == true)
+        #expect(snapshot.fiveHour.usedPercentage == nil)
+    }
+
+    @Test
     func fetchReturnsUsageSnapshotAndDetailText() async throws {
         let homeDirectory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: homeDirectory) }
@@ -61,6 +115,7 @@ struct ClaudeProbeTests {
         ).fetch()
 
         #expect(snapshot.provider == .claude)
+        #expect(snapshot.loginRenewalAt == Date(timeIntervalSince1970: (9999999999999 - 300000) / 1000.0))
         #expect(snapshot.fiveHour.usedPercentage == 25)
         #expect(snapshot.weekly.usedPercentage == 60)
         #expect(snapshot.detail == "Max · Ada Lovelace")

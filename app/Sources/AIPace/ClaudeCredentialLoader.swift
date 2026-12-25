@@ -101,12 +101,13 @@ struct ClaudeCredentialLoader {
         }
     }
 
+    func renewalDate(_ oauth: ClaudeOAuthCredentials) -> Date? {
+        oauth.expiresAt.map { Date(timeIntervalSince1970: ($0 - Self.refreshBufferMs) / 1000) }
+    }
+
     func needsRefresh(_ oauth: ClaudeOAuthCredentials) -> Bool {
-        guard let expiresAt = oauth.expiresAt else {
-            return true
-        }
-        let nowMs = Date().timeIntervalSince1970 * 1000
-        return nowMs + Self.refreshBufferMs >= expiresAt
+        guard let renewal = renewalDate(oauth) else { return true }
+        return renewal <= .now
     }
 
     func saveCredentials(_ result: ClaudeCredentialResult) throws {

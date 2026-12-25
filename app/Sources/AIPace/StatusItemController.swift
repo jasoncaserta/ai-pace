@@ -169,9 +169,13 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
         Timer.publish(every: 60, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
-                if MenuBarDisplayMode.current() == .bars {
-                    self?.updateButtonTitle()
+                guard let self else { return }
+                let limited = store.claude.isRateLimited || store.codex.isRateLimited || store.antigravity.isRateLimited
+                if limited || MenuBarDisplayMode.current() == .bars {
+                    updateButtonTitle()
                 }
+                // Re-evaluate expired cached windows even in Manual mode.
+                if limited { store.objectWillChange.send() }
             }
             .store(in: &cancellables)
 
@@ -246,16 +250,20 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
         let showsNames = MenuBarProviderNames.isShown()
         func label(_ name: String, snapshot: ProviderSnapshot) -> String {
             if displayMode == .bars { return name }
-            return StatusItemFormatter.text(prefix: showsNames ? name : "", snapshot: snapshot, mode: displayMode)
+            let text = StatusItemFormatter.text(prefix: showsNames ? name : "", snapshot: snapshot, mode: displayMode)
+            return snapshot.isRateLimited ? "◷ " + text : text
         }
+        let claude = store.claude.forDisplay()
+        let codex = store.codex.forDisplay()
+        let antigravity = store.antigravity.forDisplay()
         let claudeText = claudeStatus.availability.showsInPopover
-            ? label(claudeName, snapshot: store.claude)
+            ? label(claudeName, snapshot: claude)
             : nil
         let codexText = codexStatus.availability.showsInPopover
-            ? label(codexName, snapshot: store.codex)
+            ? label(codexName, snapshot: codex)
             : nil
         let antigravityText = antigravityStatus.availability.showsInPopover
-            ? label(antigravityName, snapshot: store.antigravity)
+            ? label(antigravityName, snapshot: antigravity)
             : nil
 
         let usesFallbackLabel = StatusItemLabelView.resolvedFallbackText(
@@ -272,9 +280,9 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
             claudeText: claudeText,
             codexText: codexText,
             antigravityText: antigravityText,
-            claude: store.claude,
-            codex: store.codex,
-            antigravity: store.antigravity,
+            claude: claude,
+            codex: codex,
+            antigravity: antigravity,
             showsBars: displayMode == .bars,
             showsNames: showsNames,
             cornerStyle: MenuBarCornerStyle.current(),

@@ -4,6 +4,7 @@ struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
     private let accountInfoResolver: ClaudeAccountInfoResolver
     private let apiClient: ClaudeAPIClient
+    private let usageRequests = ClaudeUsageRequests()
     private let unsavedLogin = UnsavedClaudeLogin()
 
     init(
@@ -17,7 +18,12 @@ struct ClaudeProbe: Sendable {
     }
 
     func fetch() async -> ProviderSnapshot {
+        await fetch(usageBlockedUntil: nil)
+    }
+
+    func fetch(usageBlockedUntil: Date?) async -> ProviderSnapshot {
         var saveWarning = await unsavedLogin.warning
+        var loginRenewalAt: Date?
         do {
             let accountInfo = accountInfoResolver.resolve()
             let resolution = credentialLoader.resolveCredentials()
@@ -50,16 +56,21 @@ struct ClaudeProbe: Sendable {
                 }
             }
 
+            if credentials.source != .environment, credentials.oauth.refreshToken != nil {
+                loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
+            }
+            if let usageBlockedUntil { throw UsageRateLimit(retryAt: usageBlockedUntil) }
             let usage: ClaudeUsageResponse
             do {
-                usage = try await apiClient.fetchUsage(credentials.oauth.accessToken)
+                usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
             } catch let error as ProcessRunnerError {
                 if shouldRetryAfterAuthenticationError(error),
                    credentials.source != .environment,
                    credentials.oauth.refreshToken != nil {
                     credentials = try await renew(credentials, replacing: &stored)
                     saveWarning = await unsavedLogin.warning
-                    usage = try await apiClient.fetchUsage(credentials.oauth.accessToken)
+                    loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
+                    usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
                 } else {
                     throw error
                 }
@@ -79,17 +90,13 @@ struct ClaudeProbe: Sendable {
                     message: usage.sevenDay == nil ? "No weekly limit returned." : nil
                 ),
                 detail: detailText(from: credentials, accountInfo: accountInfo),
-                warning: saveWarning
+                warning: saveWarning,
+                loginRenewalAt: loginRenewalAt
             )
         } catch {
-            let message = error.localizedDescription
-            return ProviderSnapshot(
-                provider: .claude,
-                fiveHour: UsageWindow(kind: .fiveHour, usedPercentage: nil, resetsAt: nil, message: message),
-                weekly: UsageWindow(kind: .weekly, usedPercentage: nil, resetsAt: nil, message: message),
-                detail: nil,
-                warning: saveWarning
-            )
+            var failure = ProviderSnapshot.failure(.claude, error: error, warning: saveWarning)
+            failure.loginRenewalAt = loginRenewalAt
+            return failure
         }
     }
 
@@ -186,6 +193,7 @@ struct ClaudeProbe: Sendable {
     static func liveFetchUsage(with accessToken: String) async throws -> ClaudeUsageResponse {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("Bearer \(accessToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -202,11 +210,16 @@ struct ClaudeProbe: Sendable {
             switch http.statusCode {
             case 200 ..< 300:
                 return try JSONDecoder().decode(ClaudeUsageResponse.self, from: data)
+            case 429:
+                let retry = http.value(forHTTPHeaderField: "Retry-After")
+                throw UsageRateLimit(retryAt: UsageRateLimit.retryDate(retry))
             case 401, 403:
                 throw ProcessRunnerError.invalidResponse("Claude authentication failed.")
             default:
                 throw ProcessRunnerError.invalidResponse("Claude usage endpoint returned HTTP \(http.statusCode).")
             }
+        } catch let limit as UsageRateLimit {
+            throw limit
         } catch let error as ProcessRunnerError {
             throw error
         } catch {
@@ -286,6 +299,22 @@ private actor UnsavedClaudeLogin {
             return nil
         }
         return renewed
+    }
+}
+
+// Only pause usage requests. The login may still need to be renewed.
+actor ClaudeUsageRequests {
+    private var limit: UsageRateLimit?
+
+    func fetch(_ token: String, using client: ClaudeAPIClient, now: Date = .now) async throws -> ClaudeUsageResponse {
+        if let limit, let retryAt = limit.retryAt, retryAt > now { throw limit }
+        limit = nil
+        do {
+            return try await client.fetchUsage(token)
+        } catch let error as UsageRateLimit {
+            limit = error
+            throw error
+        }
     }
 }
 

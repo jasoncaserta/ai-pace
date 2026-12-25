@@ -30,6 +30,7 @@ final class UsageStore: ObservableObject {
     private let notificationManager: any NotificationManaging
     private let launchAtStartupManager: any LaunchAtStartupManaging
     private let userDefaults: UserDefaults
+    private var schedule = RefreshSchedule()
     private var refreshTask: Task<Void, Never>?
     private var screenObservers: Set<AnyCancellable> = []
     private var screensAreAsleep = false
@@ -77,13 +78,15 @@ final class UsageStore: ObservableObject {
     }
 
     var menuBarTitle: String {
+        let claude = self.claude.forDisplay()
+        let codex = self.codex.forDisplay()
         let claudeName = ProviderDisplayName.displayName(for: .claude, userDefaults: userDefaults)
         let codexName = ProviderDisplayName.displayName(for: .codex, userDefaults: userDefaults)
         return "\(claudeName) \(compactValue(for: claude.fiveHour))/\(compactValue(for: claude.weekly))  \(codexName) \(compactValue(for: codex.fiveHour))/\(compactValue(for: codex.weekly))"
     }
 
     var visibleSnapshots: [ProviderSnapshot] {
-        [claude, codex, antigravity].filter { $0.warning != nil || agentStatus(for: $0.provider).availability.showsInPopover }
+        [claude, codex, antigravity].filter { $0.warning != nil || agentStatus(for: $0.provider).availability.showsInPopover }.map { $0.forDisplay() }
     }
 
     var hasVisibleSnapshots: Bool {
@@ -92,44 +95,101 @@ final class UsageStore: ObservableObject {
 
     func refresh() async {
         guard !isRefreshing else { return }
+        await refresh(dueOnly: false, now: .now)
+        // A manual check can reveal an earlier reset than the sleeping loop expects.
+        if autoRefreshInterval == .automatic, refreshTask != nil {
+            startRefreshLoop()
+        }
+    }
+
+    private func refresh(dueOnly: Bool, now: Date) async {
+        guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
-        let previousClaude = claude
-        let previousCodex = codex
-        let previousAntigravity = antigravity
+        let probes: [(ProviderKind, any ProviderSnapshotFetching)] = [
+            (.claude, claudeProbe), (.codex, codexProbe), (.antigravity, antigravityProbe)
+        ]
+        let snapshots = await withTaskGroup(of: ProviderSnapshot.self) { group in
+            for (provider, probe) in probes where !dueOnly || schedule.isDue(provider, at: now) {
+                let key = "usageRetryAt.\(provider.rawValue)"
+                if let retry = userDefaults.object(forKey: key) as? Date, retry > now {
+                    // Claude can still renew the login shared with T3 during a usage cooldown.
+                    if let claude = probe as? ClaudeProbe {
+                        group.addTask { await claude.fetch(usageBlockedUntil: retry) }
+                    } else {
+                        group.addTask { .failure(provider, error: UsageRateLimit(retryAt: retry)) }
+                    }
+                } else {
+                    group.addTask { await probe.fetch() }
+                }
+            }
+            var results: [ProviderSnapshot] = []
+            for await var result in group {
+                // Another provider's success must never advance this timestamp.
+                let successKey = "usageLastSuccess.\(result.provider.rawValue)"
+                if result.isRateLimited {
+                    if let last = userDefaults.object(forKey: successKey) as? Date, let warning = result.warning {
+                        let style: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(last) ? .omitted : .abbreviated
+                        result.warning = "Updated \(last.formatted(date: style, time: .shortened)) · \(warning)"
+                    }
+                } else if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
+                    userDefaults.set(Date(), forKey: successKey)
+                    let windows = [result.fiveHour, result.weekly].compactMap(CachedUsageWindow.init)
+                    if let data = try? PropertyListEncoder().encode(windows) {
+                        userDefaults.set(data, forKey: "usageWindows.\(result.provider.rawValue)")
+                    }
+                }
 
-        async let claudeSnapshot = claudeProbe.fetch()
-        async let codexSnapshot = codexProbe.fetch()
-        async let antigravitySnapshot = antigravityProbe.fetch()
-
-        let newClaude = await claudeSnapshot
-        let newCodex = await codexSnapshot
-        let newAntigravity = await antigravitySnapshot
+                // Save each deadline as soon as it arrives, even if a slower probe is still running.
+                let key = "usageRetryAt.\(result.provider.rawValue)"
+                let saved = userDefaults.object(forKey: key) as? Date
+                if let retry = result.retryAt, retry > now, saved != retry {
+                    userDefaults.set(retry, forKey: key)
+                } else if let saved, saved <= now {
+                    userDefaults.removeObject(forKey: key)
+                }
+                results.append(result)
+            }
+            return results
+        }
 
         // Cancelled probes report failures, which shouldn't replace good values.
         guard !Task.isCancelled else { return }
-
-        let (resolvedClaude, claudePreserved) = mergedSnapshot(previous: previousClaude, current: newClaude)
-        let (resolvedCodex, codexPreserved) = mergedSnapshot(previous: previousCodex, current: newCodex)
-        let (resolvedAntigravity, antigravityPreserved) = mergedSnapshot(previous: previousAntigravity, current: newAntigravity)
-
-        claude = resolvedClaude
-        codex = resolvedCodex
-        antigravity = resolvedAntigravity
-        if !claudePreserved || !codexPreserved || !antigravityPreserved {
-            lastUpdated = Date()
+        var updates: [(ProviderSnapshot, ProviderSnapshot)] = []
+        for current in snapshots {
+            var previous = snapshot(for: current.provider)
+            if current.isRateLimited, previous.fiveHour.usedPercentage == nil, previous.weekly.usedPercentage == nil,
+               let data = userDefaults.data(forKey: "usageWindows.\(current.provider.rawValue)"),
+               let windows = try? PropertyListDecoder().decode([CachedUsageWindow].self, from: data) {
+                previous = current
+                for window in windows where window.reset > now {
+                    switch window.kind {
+                    case .fiveHour: previous.fiveHour = window.value
+                    case .weekly: previous.weekly = window.value
+                    }
+                }
+            }
+            schedule.record(previous: previous, current: current, at: now)
+            let (resolved, preserved) = mergedSnapshot(previous: previous, current: current)
+            switch current.provider {
+            case .claude: claude = resolved
+            case .codex: codex = resolved
+            case .antigravity: antigravity = resolved
+            }
+            if !preserved { lastUpdated = Date() }
+            updates.append((previous, resolved))
         }
-
-        await notifyIfWindowRefreshed(previous: previousClaude, current: resolvedClaude)
-        await notifyIfWindowRefreshed(previous: previousCodex, current: resolvedCodex)
-        await notifyIfWindowRefreshed(previous: previousAntigravity, current: resolvedAntigravity)
+        for (previous, resolved) in updates {
+            await notifyIfWindowRefreshed(previous: previous, current: resolved)
+        }
     }
 
     func setAutoRefreshInterval(_ interval: AutoRefreshInterval) {
         guard autoRefreshInterval != interval else {
             return
         }
+        schedule = RefreshSchedule()
         autoRefreshInterval = interval
         userDefaults.set(interval.rawValue, forKey: autoRefreshIntervalDefaultsKey)
         startRefreshLoop()
@@ -192,6 +252,9 @@ final class UsageStore: ObservableObject {
 
     func agentStatus(for provider: ProviderKind) -> AgentStatus {
         let snapshot = snapshot(for: provider)
+        if snapshot.isRateLimited {
+            return AgentStatus(provider: provider, availability: .rateLimited, message: snapshot.warning)
+        }
         if snapshot.fiveHour.usedPercentage != nil || snapshot.weekly.usedPercentage != nil {
             return AgentStatus(provider: provider, availability: .available, message: nil)
         }
@@ -303,6 +366,9 @@ final class UsageStore: ObservableObject {
         preservedFailureCounts[current.provider, default: 0] += 1
         var preserved = previous
         preserved.warning = current.warning
+        preserved.isRateLimited = current.isRateLimited
+        preserved.retryAt = current.retryAt
+        preserved.loginRenewalAt = current.loginRenewalAt
         return (preserved, true)
     }
 
@@ -321,8 +387,7 @@ final class UsageStore: ObservableObject {
             return false
         }
 
-        let message = (current.fiveHour.message ?? current.weekly.message ?? "").lowercased()
-        if message.contains("http 429") || message.contains("rate limit") {
+        if current.isRateLimited {
             return true
         }
 
@@ -330,7 +395,7 @@ final class UsageStore: ObservableObject {
             return false
         }
 
-        return isTransientClaudeAuthFailure(message)
+        return isTransientClaudeAuthFailure((current.fiveHour.message ?? current.weekly.message ?? "").lowercased())
     }
 
     private func isTransientClaudeAuthFailure(_ message: String) -> Bool {
@@ -353,9 +418,6 @@ final class UsageStore: ObservableObject {
         if normalized.contains("session expired")
             || normalized.contains("authentication failed") {
             return AgentStatus(provider: .claude, availability: .sessionExpired, message: message)
-        }
-        if normalized.contains("http 429") || normalized.contains("rate limit") {
-            return AgentStatus(provider: .claude, availability: .rateLimited, message: message)
         }
 
         return AgentStatus(provider: .claude, availability: .error(message), message: message)
@@ -402,7 +464,11 @@ final class UsageStore: ObservableObject {
                 return
             }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(autoRefreshInterval.duration))
+                var wait = autoRefreshInterval.duration
+                if autoRefreshInterval == .automatic, !skippedRefresh, let next = schedule.nextCheck {
+                    wait = max(1, next.timeIntervalSinceNow)
+                }
+                try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled else {
                     break
                 }
@@ -411,13 +477,13 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func autoRefresh() async {
+    func autoRefresh(now: Date = .now) async {
         // Reset notifications rely on these refreshes, so keep going if any are enabled.
         guard !screensAreAsleep || !refreshNotificationKeys.isEmpty else {
             skippedRefresh = true
             return
         }
-        await refresh()
+        await refresh(dueOnly: autoRefreshInterval == .automatic, now: now)
     }
 
     /// Nobody can see the usage while the screens are off, so auto refresh waits until they wake.
@@ -442,5 +508,25 @@ final class UsageStore: ObservableObject {
         skippedRefresh = false
         // Give the network a moment to reconnect.
         startRefreshLoop(after: wakeRefreshDelay)
+    }
+}
+
+// Persist only the readings and their validity windows, never account details or errors.
+private struct CachedUsageWindow: Codable {
+    let kind: UsageWindowKind
+    let used: Double
+    let reset: Date
+    let duration: TimeInterval?
+
+    init?(_ window: UsageWindow) {
+        guard let used = window.usedPercentage, let reset = window.resetsAt else { return nil }
+        kind = window.kind
+        self.used = used
+        self.reset = reset
+        duration = window.duration
+    }
+
+    var value: UsageWindow {
+        UsageWindow(kind: kind, usedPercentage: used, resetsAt: reset, message: nil, duration: duration)
     }
 }

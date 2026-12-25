@@ -13,12 +13,7 @@ struct CodexProbe: Sendable {
                 detail: limits.planType.map { "Plan: \($0)" }
             )
         } catch {
-            return ProviderSnapshot(
-                provider: .codex,
-                fiveHour: UsageWindow(kind: .fiveHour, usedPercentage: nil, resetsAt: nil, message: error.localizedDescription),
-                weekly: UsageWindow(kind: .weekly, usedPercentage: nil, resetsAt: nil, message: error.localizedDescription),
-                detail: nil
-            )
+            return .failure(.codex, error: error)
         }
     }
 
@@ -327,9 +322,11 @@ func readResponse<S: AsyncSequence>(
             continue
         }
 
-        if let error = json["error"] as? [String: Any],
-           let message = error["message"] as? String {
-            throw ProcessRunnerError.invalidResponse(message)
+        if let error = json["error"] as? [String: Any] {
+            if let limit = UsageRateLimit.fromError(error) {
+                throw ProcessRunnerError.rateLimited(limit)
+            }
+            throw ProcessRunnerError.invalidResponse(error["message"] as? String ?? "Codex request failed.")
         }
         return json
     }

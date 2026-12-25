@@ -373,19 +373,19 @@ struct Loc {
     var autoRefreshDesc: String {
         switch lang {
         case .english:
-            return "Default is 5 minutes. Manual disables background refresh and uses the refresh button only."
+            return "Auto checks each provider every 5 minutes, then every 15 or 30 if usage stays flat. It also checks after a reset."
         case .spanish:
-            return "El valor predeterminado es 5 minutos. Manual desactiva la actualización en segundo plano y usa solo el botón de refrescar."
+            return "Automático comprueba cada servicio cada 5 minutos, luego cada 15 o 30 si el uso no cambia, y tras cada reinicio."
         case .french:
-            return "La valeur par défaut est de 5 minutes. Le mode manuel désactive l'actualisation en arrière-plan et utilise seulement le bouton."
+            return "Auto vérifie chaque service toutes les 5 minutes, puis toutes les 15 ou 30 minutes si l’utilisation reste stable, et après chaque réinitialisation."
         case .german:
-            return "Standard sind 5 Minuten. Manuell deaktiviert die Hintergrundaktualisierung und nutzt nur den Aktualisieren-Knopf."
+            return "Automatisch prüft jeden Dienst alle 5 Minuten, bei gleichbleibender Nutzung alle 15 oder 30 Minuten und nach jedem Zurücksetzen."
         case .japanese:
-            return "デフォルトは5分です。手動を選ぶとバックグラウンド更新を止め、更新ボタンのみを使います。"
+            return "自動では各サービスを5分ごとに確認し、使用量が変わらない場合は15分、30分に延長します。リセット後も確認します。"
         case .korean:
-            return "기본값은 5분입니다. 수동은 백그라운드 새로고침을 끄고 새로고침 버튼만 사용합니다."
+            return "자동은 서비스별로 5분마다 확인하며, 사용량이 그대로면 15분, 30분으로 늘립니다. 초기화 후에도 확인합니다."
         case .chineseSimplified:
-            return "默认值为 5 分钟。手动模式会关闭后台刷新，仅使用刷新按钮。"
+            return "自动模式每 5 分钟检查各项服务，用量不变时延长至 15 或 30 分钟，重置后也会检查。"
         }
     }
 
@@ -550,6 +550,7 @@ struct Loc {
             return interval.label
         case .spanish:
             switch interval {
+            case .automatic: return "Automático"
             case .manual: return "Manual"
             case .oneMinute: return "1 minuto"
             case .twoMinutes: return "2 minutos"
@@ -560,6 +561,7 @@ struct Loc {
             }
         case .french:
             switch interval {
+            case .automatic: return "Auto"
             case .manual: return "Manuel"
             case .oneMinute: return "1 minute"
             case .twoMinutes: return "2 minutes"
@@ -570,6 +572,7 @@ struct Loc {
             }
         case .german:
             switch interval {
+            case .automatic: return "Automatisch"
             case .manual: return "Manuell"
             case .oneMinute: return "1 Minute"
             case .twoMinutes: return "2 Minuten"
@@ -580,6 +583,7 @@ struct Loc {
             }
         case .japanese:
             switch interval {
+            case .automatic: return "自動"
             case .manual: return "手動"
             case .oneMinute: return "1分"
             case .twoMinutes: return "2分"
@@ -590,6 +594,7 @@ struct Loc {
             }
         case .korean:
             switch interval {
+            case .automatic: return "자동"
             case .manual: return "수동"
             case .oneMinute: return "1분"
             case .twoMinutes: return "2분"
@@ -600,6 +605,7 @@ struct Loc {
             }
         case .chineseSimplified:
             switch interval {
+            case .automatic: return "自动"
             case .manual: return "手动"
             case .oneMinute: return "1 分钟"
             case .twoMinutes: return "2 分钟"
@@ -959,7 +965,7 @@ struct Loc {
             }
         case (_, .rateLimited):
             switch lang {
-            case .english: return "The usage API is temporarily rate limited. Data will update on the next successful refresh."
+            case .english: return "Usage updates are rate limited."
             case .spanish: return "La API de uso está temporalmente limitada. Los datos se actualizarán en la próxima actualización exitosa."
             case .french: return "L'API d'utilisation est temporairement limitée. Les données seront mises à jour lors du prochain rafraîchissement réussi."
             case .german: return "Die Nutzungs-API ist vorübergehend gedrosselt. Daten werden beim nächsten erfolgreichen Abruf aktualisiert."
