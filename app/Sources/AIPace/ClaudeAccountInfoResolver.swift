@@ -4,6 +4,7 @@ struct ClaudeAccountInfo: Sendable, Equatable {
     let email: String?
     let displayName: String?
     let organizationName: String?
+    let organizationID: String?
 }
 
 struct ClaudeAccountInfoResolver {
@@ -32,6 +33,7 @@ struct ClaudeAccountInfoResolver {
             return nil
         }
 
-        return ClaudeAccountInfo(email: email, displayName: displayName, organizationName: organizationName)
+        return ClaudeAccountInfo(email: email, displayName: displayName, organizationName: organizationName,
+                                 organizationID: oauthAccount["organizationUuid"] as? String)
     }
 }

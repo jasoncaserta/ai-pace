@@ -66,12 +66,14 @@ AIPace finds your Claude credentials by checking these locations in order:
 2. macOS Keychain service `Claude Code-credentials`
 3. `CLAUDE_CODE_OAUTH_TOKEN` environment variable
 
-Then it calls:
+While T3 Code checks the same Claude email and workspace, AIPace reads its local usage snapshot from `~/.t3/caches/claudeAgent.json`. Even manual refresh reads that file to avoid duplicate requests. AIPace marks readings over 10 minutes old as delayed. If T3 stops checking for 20 minutes, AIPace resumes direct checks subject to any saved retry deadline. Login renewal continues independently. Environment tokens always use direct checks.
+
+Claude endpoints:
 
 - Usage endpoint: `https://api.anthropic.com/api/oauth/usage`
 - Refresh endpoint: `https://platform.claude.com/v1/oauth/token`
 
-It also reads `~/.claude.json -> oauthAccount` for display info only.
+It also reads `~/.claude.json -> oauthAccount` for display info and to match T3’s account and workspace.
 
 **Note:** If macOS asks for Keychain access, that is expected. The app is reading your Claude credentials from Keychain.
 

@@ -249,10 +249,13 @@ struct ProviderSnapshot {
     var isRateLimited = false
     var retryAt: Date?
     var loginRenewalAt: Date?
+    var sharedUsageAt: Date?
+    var waitingForT3 = false
+    var isDelayed: Bool { isRateLimited || waitingForT3 }
 
     // Keep the original windows for reset notifications after polling resumes.
     func forDisplay(now: Date = .now) -> ProviderSnapshot {
-        guard isRateLimited else { return self }
+        guard isDelayed || sharedUsageAt != nil else { return self }
         var result = self
         if let reset = fiveHour.resetsAt, reset <= now {
             result.fiveHour = .placeholder(.fiveHour, message: "—")

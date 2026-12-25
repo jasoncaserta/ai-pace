@@ -3,6 +3,7 @@ import Foundation
 struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
     private let accountInfoResolver: ClaudeAccountInfoResolver
+    let t3CacheURL: URL
     private let apiClient: ClaudeAPIClient
     private let usageRequests = ClaudeUsageRequests()
     private let unsavedLogin = UnsavedClaudeLogin()
@@ -10,10 +11,12 @@ struct ClaudeProbe: Sendable {
     init(
         credentialLoader: ClaudeCredentialLoader = ClaudeCredentialLoader(),
         accountInfoResolver: ClaudeAccountInfoResolver = ClaudeAccountInfoResolver(),
+        t3CacheURL: URL = T3ClaudeUsage.cacheURL,
         apiClient: ClaudeAPIClient = ClaudeAPIClient()
     ) {
         self.credentialLoader = credentialLoader
         self.accountInfoResolver = accountInfoResolver
+        self.t3CacheURL = t3CacheURL
         self.apiClient = apiClient
     }
 
@@ -58,6 +61,12 @@ struct ClaudeProbe: Sendable {
 
             if credentials.source != .environment, credentials.oauth.refreshToken != nil {
                 loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
+            }
+            // Keep renewal independent of which app owns the usage request.
+            if credentials.source != .environment, var shared = sharedUsage(for: accountInfo) {
+                shared.loginRenewalAt = loginRenewalAt
+                shared.warning = [saveWarning, shared.warning].compactMap { $0 }.joined(separator: " ").nilIfEmpty
+                return shared
             }
             if let usageBlockedUntil { throw UsageRateLimit(retryAt: usageBlockedUntil) }
             let usage: ClaudeUsageResponse

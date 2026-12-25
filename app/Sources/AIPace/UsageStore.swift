@@ -128,17 +128,28 @@ final class UsageStore: ObservableObject {
             for await var result in group {
                 // Another provider's success must never advance this timestamp.
                 let successKey = "usageLastSuccess.\(result.provider.rawValue)"
-                if result.isRateLimited {
-                    if let last = userDefaults.object(forKey: successKey) as? Date, let warning = result.warning {
-                        let style: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(last) ? .omitted : .abbreviated
-                        result.warning = "Updated \(last.formatted(date: style, time: .shortened)) · \(warning)"
+                let last = userDefaults.object(forKey: successKey) as? Date
+                if let shared = result.sharedUsageAt, let last, shared < last {
+                    // Keep a newer direct reading when T3 starts with an older cache.
+                    result.fiveHour = .placeholder(.fiveHour, message: "—")
+                    result.weekly = .placeholder(.weekly, message: "—")
+                    result.sharedUsageAt = nil
+                    result.waitingForT3 = true
+                    result.warning = result.warning ?? "Waiting for T3 Code."
+                }
+                if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
+                    let timestamp = result.sharedUsageAt ?? Date()
+                    if timestamp != last {
+                        userDefaults.set(timestamp, forKey: successKey)
+                        let windows = [result.fiveHour, result.weekly].compactMap(CachedUsageWindow.init)
+                        if let data = try? PropertyListEncoder().encode(windows) {
+                            userDefaults.set(data, forKey: "usageWindows.\(result.provider.rawValue)")
+                        }
                     }
-                } else if result.fiveHour.usedPercentage != nil || result.weekly.usedPercentage != nil {
-                    userDefaults.set(Date(), forKey: successKey)
-                    let windows = [result.fiveHour, result.weekly].compactMap(CachedUsageWindow.init)
-                    if let data = try? PropertyListEncoder().encode(windows) {
-                        userDefaults.set(data, forKey: "usageWindows.\(result.provider.rawValue)")
-                    }
+                }
+                if result.isDelayed, let updated = result.sharedUsageAt ?? last, let warning = result.warning {
+                    let style: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(updated) ? .omitted : .abbreviated
+                    result.warning = "Updated \(updated.formatted(date: style, time: .shortened)) · \(warning)"
                 }
 
                 // Save each deadline as soon as it arrives, even if a slower probe is still running.
@@ -159,7 +170,7 @@ final class UsageStore: ObservableObject {
         var updates: [(ProviderSnapshot, ProviderSnapshot)] = []
         for current in snapshots {
             var previous = snapshot(for: current.provider)
-            if current.isRateLimited, previous.fiveHour.usedPercentage == nil, previous.weekly.usedPercentage == nil,
+            if current.isDelayed, current.sharedUsageAt == nil, previous.fiveHour.usedPercentage == nil, previous.weekly.usedPercentage == nil,
                let data = userDefaults.data(forKey: "usageWindows.\(current.provider.rawValue)"),
                let windows = try? PropertyListDecoder().decode([CachedUsageWindow].self, from: data) {
                 previous = current
@@ -177,7 +188,9 @@ final class UsageStore: ObservableObject {
             case .codex: codex = resolved
             case .antigravity: antigravity = resolved
             }
-            if !preserved { lastUpdated = Date() }
+            if !preserved && !current.isDelayed {
+                lastUpdated = max(lastUpdated ?? .distantPast, current.sharedUsageAt ?? Date())
+            }
             updates.append((previous, resolved))
         }
         for (previous, resolved) in updates {
@@ -252,6 +265,9 @@ final class UsageStore: ObservableObject {
 
     func agentStatus(for provider: ProviderKind) -> AgentStatus {
         let snapshot = snapshot(for: provider)
+        if snapshot.waitingForT3 {
+            return AgentStatus(provider: provider, availability: .loading, message: snapshot.warning)
+        }
         if snapshot.isRateLimited {
             return AgentStatus(provider: provider, availability: .rateLimited, message: snapshot.warning)
         }
@@ -367,6 +383,7 @@ final class UsageStore: ObservableObject {
         var preserved = previous
         preserved.warning = current.warning
         preserved.isRateLimited = current.isRateLimited
+        preserved.waitingForT3 = current.waitingForT3
         preserved.retryAt = current.retryAt
         preserved.loginRenewalAt = current.loginRenewalAt
         return (preserved, true)
@@ -387,7 +404,7 @@ final class UsageStore: ObservableObject {
             return false
         }
 
-        if current.isRateLimited {
+        if current.isDelayed {
             return true
         }
 

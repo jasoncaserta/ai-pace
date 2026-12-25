@@ -170,7 +170,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
-                let limited = store.claude.isRateLimited || store.codex.isRateLimited || store.antigravity.isRateLimited
+                let limited = store.claude.isDelayed || store.codex.isDelayed || store.antigravity.isDelayed
                 if limited || MenuBarDisplayMode.current() == .bars {
                     updateButtonTitle()
                 }
@@ -251,7 +251,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSPopoverDelegate {
         func label(_ name: String, snapshot: ProviderSnapshot) -> String {
             if displayMode == .bars { return name }
             let text = StatusItemFormatter.text(prefix: showsNames ? name : "", snapshot: snapshot, mode: displayMode)
-            return snapshot.isRateLimited ? "◷ " + text : text
+            return snapshot.isDelayed ? "◷ " + text : text
         }
         let claude = store.claude.forDisplay()
         let codex = store.codex.forDisplay()
