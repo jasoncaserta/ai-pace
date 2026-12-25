@@ -4,6 +4,7 @@ struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
     private let accountInfoResolver: ClaudeAccountInfoResolver
     let t3CacheURL: URL
+    let t3LogsURL: URL
     private let apiClient: ClaudeAPIClient
     private let usageRequests = ClaudeUsageRequests()
     private let unsavedLogin = UnsavedClaudeLogin()
@@ -12,11 +13,13 @@ struct ClaudeProbe: Sendable {
         credentialLoader: ClaudeCredentialLoader = ClaudeCredentialLoader(),
         accountInfoResolver: ClaudeAccountInfoResolver = ClaudeAccountInfoResolver(),
         t3CacheURL: URL = T3ClaudeUsage.cacheURL,
+        t3LogsURL: URL = T3LiveClaudeUsage.logsURL,
         apiClient: ClaudeAPIClient = ClaudeAPIClient()
     ) {
         self.credentialLoader = credentialLoader
         self.accountInfoResolver = accountInfoResolver
         self.t3CacheURL = t3CacheURL
+        self.t3LogsURL = t3LogsURL
         self.apiClient = apiClient
     }
 

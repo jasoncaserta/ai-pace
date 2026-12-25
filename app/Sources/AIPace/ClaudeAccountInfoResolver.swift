@@ -5,6 +5,7 @@ struct ClaudeAccountInfo: Sendable, Equatable {
     let displayName: String?
     let organizationName: String?
     let organizationID: String?
+    var usageFetchedAt: Date?
 }
 
 struct ClaudeAccountInfoResolver {
@@ -33,7 +34,9 @@ struct ClaudeAccountInfoResolver {
             return nil
         }
 
+        let fetchedAt = (root["cachedUsageUtilization"] as? [String: Any])?["fetchedAtMs"] as? Double
         return ClaudeAccountInfo(email: email, displayName: displayName, organizationName: organizationName,
-                                 organizationID: oauthAccount["organizationUuid"] as? String)
+                                 organizationID: oauthAccount["organizationUuid"] as? String,
+                                 usageFetchedAt: fetchedAt.map { Date(timeIntervalSince1970: $0 / 1000) })
     }
 }

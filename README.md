@@ -66,7 +66,12 @@ AIPace finds your Claude credentials by checking these locations in order:
 2. macOS Keychain service `Claude Code-credentials`
 3. `CLAUDE_CODE_OAUTH_TOKEN` environment variable
 
-While T3 Code checks the same Claude email and workspace, AIPace reads its local usage snapshot from `~/.t3/caches/claudeAgent.json`. Even manual refresh reads that file to avoid duplicate requests. AIPace marks readings over 10 minutes old as delayed. If T3 stops checking for 20 minutes, AIPace resumes direct checks subject to any saved retry deadline. Login renewal continues independently. Environment tokens always use direct checks.
+Claude can block its usage endpoint for hours after a couple of requests. So while T3 Code checks the same Claude email and workspace, AIPace doesn't call it, even on manual refresh. It uses the newest of:
+
+- The usage Claude reports with each reply in a T3 thread, from `~/.t3/userdata/logs/provider`. Marked as delayed after an hour.
+- T3's own usage check, from `~/.t3/caches/claudeAgent.json`. Marked as delayed after 10 minutes.
+
+If T3 stops checking for 20 minutes, AIPace resumes direct checks subject to any saved retry deadline. Login renewal continues independently. Environment tokens always use direct checks.
 
 Claude endpoints:
 
