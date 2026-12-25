@@ -83,7 +83,7 @@ final class UsageStore: ObservableObject {
     }
 
     var visibleSnapshots: [ProviderSnapshot] {
-        [claude, codex, antigravity].filter { agentStatus(for: $0.provider).availability.showsInPopover }
+        [claude, codex, antigravity].filter { $0.warning != nil || agentStatus(for: $0.provider).availability.showsInPopover }
     }
 
     var hasVisibleSnapshots: Bool {
@@ -301,7 +301,9 @@ final class UsageStore: ObservableObject {
             return (current, false)
         }
         preservedFailureCounts[current.provider, default: 0] += 1
-        return (previous, true)
+        var preserved = previous
+        preserved.warning = current.warning
+        return (preserved, true)
     }
 
     private func shouldPreservePreviousSnapshot(

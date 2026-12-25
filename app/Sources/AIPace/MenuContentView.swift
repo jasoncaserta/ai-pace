@@ -230,6 +230,13 @@ private struct ProviderCard: View {
                 }
             }
 
+            if let warning = snapshot.warning {
+                Text(warning)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Usage rows
             UsageRow(window: snapshot.fiveHour, provider: snapshot.provider, store: store, accent: accent, lang: lang)
             UsageRow(window: snapshot.weekly, provider: snapshot.provider, store: store, accent: accent, lang: lang)
@@ -323,6 +330,8 @@ private struct UsageRow: View {
                         Text(loc.displayMessage(window.message))
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .help(loc.displayMessage(window.message))
                     }
                 }
                 .frame(minWidth: popoverMode == .remaining ? 72 : 36, alignment: .trailing)

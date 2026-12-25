@@ -4,6 +4,7 @@ struct ClaudeProbe: Sendable {
     private let credentialLoader: ClaudeCredentialLoader
     private let accountInfoResolver: ClaudeAccountInfoResolver
     private let apiClient: ClaudeAPIClient
+    private let unsavedLogin = UnsavedClaudeLogin()
 
     init(
         credentialLoader: ClaudeCredentialLoader = ClaudeCredentialLoader(),
@@ -16,6 +17,7 @@ struct ClaudeProbe: Sendable {
     }
 
     func fetch() async -> ProviderSnapshot {
+        var saveWarning = await unsavedLogin.warning
         do {
             let accountInfo = accountInfoResolver.resolve()
             let resolution = credentialLoader.resolveCredentials()
@@ -30,11 +32,19 @@ struct ClaudeProbe: Sendable {
                 throw ProcessRunnerError.invalidResponse("Claude credentials not found.")
             }
 
+            var stored = credentials
+            if let renewed = await unsavedLogin.login(replacing: stored) {
+                credentials.oauth = renewed
+                await save(credentials, replacing: &stored)
+            }
+            saveWarning = await unsavedLogin.warning
+
             if credentialLoader.needsRefresh(credentials.oauth) {
                 if credentials.source == .environment {
                     // setup-token style credentials have no refresh flow; use them as-is
                 } else if credentials.oauth.refreshToken != nil {
-                    credentials = try await apiClient.refreshToken(credentials, credentialLoader)
+                    credentials = try await renew(credentials, replacing: &stored)
+                    saveWarning = await unsavedLogin.warning
                 } else {
                     throw ProcessRunnerError.invalidResponse("Claude session expired; log in again.")
                 }
@@ -47,7 +57,8 @@ struct ClaudeProbe: Sendable {
                 if shouldRetryAfterAuthenticationError(error),
                    credentials.source != .environment,
                    credentials.oauth.refreshToken != nil {
-                    credentials = try await apiClient.refreshToken(credentials, credentialLoader)
+                    credentials = try await renew(credentials, replacing: &stored)
+                    saveWarning = await unsavedLogin.warning
                     usage = try await apiClient.fetchUsage(credentials.oauth.accessToken)
                 } else {
                     throw error
@@ -67,7 +78,8 @@ struct ClaudeProbe: Sendable {
                     resetsAt: parseISODate(usage.sevenDay?.resetsAt),
                     message: usage.sevenDay == nil ? "No weekly limit returned." : nil
                 ),
-                detail: detailText(from: credentials, accountInfo: accountInfo)
+                detail: detailText(from: credentials, accountInfo: accountInfo),
+                warning: saveWarning
             )
         } catch {
             let message = error.localizedDescription
@@ -75,9 +87,40 @@ struct ClaudeProbe: Sendable {
                 provider: .claude,
                 fiveHour: UsageWindow(kind: .fiveHour, usedPercentage: nil, resetsAt: nil, message: message),
                 weekly: UsageWindow(kind: .weekly, usedPercentage: nil, resetsAt: nil, message: message),
-                detail: nil
+                detail: nil,
+                warning: saveWarning
             )
         }
+    }
+
+    private func renew(
+        _ credentials: ClaudeCredentialResult,
+        replacing stored: inout ClaudeCredentialResult
+    ) async throws -> ClaudeCredentialResult {
+        var renewed = try await apiClient.refreshToken(credentials)
+        // The stored login may have changed during the request, such as after logging in again.
+        if let latest = credentialLoader.loadCredentials(), latest.source == stored.source {
+            guard latest.hasSameTokens(as: stored) else {
+                await unsavedLogin.clear()
+                stored = latest
+                return latest
+            }
+            renewed.fullData = latest.fullData
+        }
+        await save(renewed, replacing: &stored)
+        return renewed
+    }
+
+    /// If the save fails, the login is kept in memory for the next fetch.
+    private func save(_ credentials: ClaudeCredentialResult, replacing stored: inout ClaudeCredentialResult) async {
+        do {
+            try credentialLoader.saveCredentials(credentials)
+        } catch {
+            await unsavedLogin.keep(credentials.oauth, replacing: stored, warning: error.localizedDescription)
+            return
+        }
+        await unsavedLogin.clear()
+        stored = credentials
     }
 
     static func liveFetchStatus() async throws -> ClaudeAuthStatus {
@@ -90,8 +133,7 @@ struct ClaudeProbe: Sendable {
     }
 
     static func liveRefreshToken(
-        _ credentials: ClaudeCredentialResult,
-        credentialLoader: ClaudeCredentialLoader
+        _ credentials: ClaudeCredentialResult
     ) async throws -> ClaudeCredentialResult {
         guard let refreshToken = credentials.oauth.refreshToken else {
             return credentials
@@ -138,7 +180,6 @@ struct ClaudeProbe: Sendable {
         if let expiresIn = payload.expiresIn {
             updated.oauth.expiresAt = Date().timeIntervalSince1970 * 1000 + Double(expiresIn) * 1000
         }
-        credentialLoader.saveCredentials(updated)
         return updated
     }
 
@@ -217,14 +258,45 @@ struct ClaudeProbe: Sendable {
     }
 }
 
+/// Holds a renewed login that couldn't be saved, because renewing can invalidate the stored one.
+private actor UnsavedClaudeLogin {
+    private var renewed: ClaudeOAuthCredentials?
+    private var replaced: ClaudeCredentialResult?
+    private(set) var warning: String?
+
+    func keep(_ renewed: ClaudeOAuthCredentials, replacing stored: ClaudeCredentialResult, warning: String) {
+        self.renewed = renewed
+        replaced = stored
+        self.warning = warning
+    }
+
+    func clear() {
+        renewed = nil
+        replaced = nil
+        warning = nil
+    }
+
+    /// Returns nothing once the stored login has changed, such as after logging in again.
+    func login(replacing stored: ClaudeCredentialResult) -> ClaudeOAuthCredentials? {
+        guard let replaced, stored.source == replaced.source else {
+            return nil
+        }
+        guard stored.hasSameTokens(as: replaced) else {
+            clear()
+            return nil
+        }
+        return renewed
+    }
+}
+
 struct ClaudeAPIClient: Sendable {
     let fetchStatus: @Sendable () async throws -> ClaudeAuthStatus
-    let refreshToken: @Sendable (ClaudeCredentialResult, ClaudeCredentialLoader) async throws -> ClaudeCredentialResult
+    let refreshToken: @Sendable (ClaudeCredentialResult) async throws -> ClaudeCredentialResult
     let fetchUsage: @Sendable (String) async throws -> ClaudeUsageResponse
 
     init(
         fetchStatus: @escaping @Sendable () async throws -> ClaudeAuthStatus = ClaudeProbe.liveFetchStatus,
-        refreshToken: @escaping @Sendable (ClaudeCredentialResult, ClaudeCredentialLoader) async throws -> ClaudeCredentialResult = ClaudeProbe.liveRefreshToken,
+        refreshToken: @escaping @Sendable (ClaudeCredentialResult) async throws -> ClaudeCredentialResult = ClaudeProbe.liveRefreshToken,
         fetchUsage: @escaping @Sendable (String) async throws -> ClaudeUsageResponse = ClaudeProbe.liveFetchUsage(with:)
     ) {
         self.fetchStatus = fetchStatus
