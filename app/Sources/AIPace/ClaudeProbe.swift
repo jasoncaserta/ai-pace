@@ -84,6 +84,9 @@ struct ClaudeProbe: Sendable {
                     saveWarning = await unsavedLogin.warning
                     loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
                     usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
+                } else if shouldRetryAfterAuthenticationError(error), credentials.source == .environment, let issue = resolution.issue {
+                    // The token was only a fallback, so report why the real login couldn't be read.
+                    throw ProcessRunnerError.invalidResponse(issue.message)
                 } else {
                     throw error
                 }

@@ -146,7 +146,7 @@ struct ClaudeCredentialLoaderTests {
 
     @Test
     @MainActor
-    func keychainTimeoutKeepsLastReadingOnceAndIsNotShownAsSignedOut() async throws {
+    func keychainTimeoutIsNotShownAsSignedOut() async throws {
         let suiteName = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -166,9 +166,6 @@ struct ClaudeCredentialLoaderTests {
             startRefreshLoop: false
         )
         store.claude = makeSnapshot(.claude, fiveHourUsed: 40)
-
-        await store.refresh()
-        #expect(store.claude.fiveHour.usedPercentage == 40)
 
         await store.refresh()
         #expect(store.agentStatus(for: .claude).availability == .error(issue.message))

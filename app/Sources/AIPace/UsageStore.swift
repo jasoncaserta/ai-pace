@@ -434,7 +434,6 @@ final class UsageStore: ObservableObject {
             || message.contains("credentials could not be read")
             || message.contains("authentication failed")
             || message.contains("session expired")
-            || message.contains("keychain lookup timed out")
     }
 
     private func classifyClaudeStatus(message: String) -> AgentStatus {
