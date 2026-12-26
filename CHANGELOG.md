@@ -20,6 +20,7 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 - Refreshing the Claude login no longer deletes it from Keychain
 - When a renewed Claude login can't be saved, the popover says so, and the login is kept and saved again on the next refresh
 - A provider command that times out now says so instead of "Process exited with status 9"
+- An unanswered Keychain prompt no longer blocks refreshes: the Claude login lookup stops after 30 seconds, says so, and waits a few minutes before asking again
 
 ## [1.1.2] - 2026-04-25
 

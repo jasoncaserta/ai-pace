@@ -363,6 +363,47 @@ struct ClaudeProbeTests {
         #expect(loader.loadCredentials()?.oauth.accessToken == "new")
     }
 
+    @Test(arguments: [[:], ["CLAUDE_CODE_OAUTH_TOKEN": "env-token"]])
+    func renewedLoginIsKeptWhenKeychainCannotBeReadAgain(environment: [String: String]) async throws {
+        final class Keychain: @unchecked Sendable {
+            var issue: ClaudeCredentialLoadIssue?
+            var saves = 0
+            var stored = ClaudeCredentialResult(
+                oauth: ClaudeOAuthCredentials(accessToken: "old", refreshToken: "old-refresh", expiresAt: 0, subscriptionType: nil),
+                source: .keychain,
+                fullData: [:]
+            )
+        }
+
+        let homeDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: homeDirectory) }
+        let keychain = Keychain()
+        let loader = ClaudeCredentialLoader(
+            homeDirectory: homeDirectory,
+            environment: environment,
+            keychainLoadOverride: keychain.issue.map { .failure($0) } ?? .success(keychain.stored),
+            keychainSaveOverride: { result in
+                keychain.saves += 1
+                keychain.stored = result
+            }
+        )
+        let refreshes = ProbeCounter()
+        let probe = makeRenewingProbe(loader: loader, homeDirectory: homeDirectory, refreshes: refreshes) {
+            keychain.issue = .keychainFailure("Claude Keychain lookup timed out.")
+        }
+
+        let unread = await probe.fetch()
+        #expect(unread.fiveHour.usedPercentage == 30)
+        #expect(unread.warning == ClaudeCredentialSaveError.keychain.localizedDescription)
+        #expect(keychain.saves == 0)
+
+        keychain.issue = nil
+        #expect(await probe.fetch().warning == nil)
+        #expect(keychain.saves == 1)
+        #expect(keychain.stored.oauth.accessToken == "renewed-1")
+        #expect(await refreshes.value() == 1)
+    }
+
     private func makeRenewingProbe(
         loader: ClaudeCredentialLoader,
         homeDirectory: URL,
