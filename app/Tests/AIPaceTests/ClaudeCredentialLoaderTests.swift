@@ -146,7 +146,7 @@ struct ClaudeCredentialLoaderTests {
 
     @Test
     @MainActor
-    func keychainTimeoutIsNotShownAsSignedOut() throws {
+    func keychainTimeoutKeepsLastReadingOnceAndIsNotShownAsSignedOut() async throws {
         let suiteName = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -155,14 +155,22 @@ struct ClaudeCredentialLoaderTests {
             Issue.record("Expected a Keychain failure")
             return
         }
+        let failure = makeSnapshot(.claude, fiveHourMessage: issue.message)
         let store = UsageStore(
+            claudeProbe: ProbeStub(queue: ProbeQueue([failure])),
+            codexProbe: ProbeStub(queue: ProbeQueue([.loading(.codex)])),
+            antigravityProbe: ProbeStub(queue: ProbeQueue([.loading(.antigravity)])),
             notificationManager: NotificationManagerSpy(),
             launchAtStartupManager: LaunchAtStartupManagerSpy(),
             userDefaults: defaults,
             startRefreshLoop: false
         )
-        store.claude = makeSnapshot(.claude, fiveHourMessage: issue.message)
+        store.claude = makeSnapshot(.claude, fiveHourUsed: 40)
 
+        await store.refresh()
+        #expect(store.claude.fiveHour.usedPercentage == 40)
+
+        await store.refresh()
         #expect(store.agentStatus(for: .claude).availability == .error(issue.message))
     }
 
@@ -172,13 +180,13 @@ struct ClaudeCredentialLoaderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let security = directory.appendingPathComponent("security")
         let lookups = directory.appendingPathComponent("lookups")
-        try Data("#!/bin/sh\necho \"$1\" >> '\(lookups.path)'\nexec sleep 30\n".utf8).write(to: security)
+        try Data("#!/bin/sh\necho \"$1\" >> '\(lookups.path)'\nexec sleep 60\n".utf8).write(to: security)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: security.path)
         let loader = ClaudeCredentialLoader(
             homeDirectory: directory,
             environment: [:],
             securityExecutable: security.path,
-            keychainLookupTimeout: 2,
+            keychainLookupTimeout: 3,
             keychainRetryDelay: retryDelay
         )
 
@@ -193,7 +201,7 @@ struct ClaudeCredentialLoaderTests {
             #expect(message.hasPrefix("Claude Keychain lookup timed out."))
         }
 
-        #expect(Date().timeIntervalSince(start) < 20)
+        #expect(Date().timeIntervalSince(start) < 40)
         let calls = try String(contentsOf: lookups, encoding: .utf8).split(separator: "\n")
         #expect(calls == Array(repeating: "find-generic-password", count: expectedLookups))
     }

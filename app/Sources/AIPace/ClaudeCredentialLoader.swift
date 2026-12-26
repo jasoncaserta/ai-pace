@@ -326,7 +326,7 @@ struct ClaudeCredentialLoader {
 
     func mapKeychainError(_ error: ProcessRunnerError) -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue> {
         if case .timedOut = error {
-            return .failure(.keychainFailure("Claude Keychain lookup timed out. AIPace will try again in a few minutes. If macOS asks for access, choose Always Allow."))
+            return .failure(.keychainFailure("Claude Keychain lookup timed out. Wait a few minutes, refresh, and choose Always Allow if macOS asks for access."))
         }
         guard case .terminated(_, let output) = error else {
             return .failure(.keychainFailure(error.localizedDescription))
