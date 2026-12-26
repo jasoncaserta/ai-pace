@@ -50,13 +50,30 @@ struct ClaudeCredentialResult: @unchecked Sendable {
 
 struct ClaudeCredentialResolution {
     let credentials: ClaudeCredentialResult?
+    /// Why Keychain couldn't be read, even if another source supplied the credentials.
     let issue: ClaudeCredentialLoadIssue?
+}
+
+/// Remembers an unanswered Keychain prompt so frequent refreshes don't keep opening new ones.
+private final class KeychainLookupPause: @unchecked Sendable {
+    private let lock = NSLock()
+    private var end = Date.distantPast
+
+    var isActive: Bool { lock.withLock { end > .now } }
+
+    func pause(until date: Date) {
+        lock.withLock { end = date }
+    }
 }
 
 struct ClaudeCredentialLoader {
     private let homeDirectory: URL
     private let environment: [String: String]
     private let keychainService: String
+    private let securityExecutable: String
+    private let keychainLookupTimeout: TimeInterval
+    private let keychainRetryDelay: TimeInterval
+    private let keychainPause = KeychainLookupPause()
     private let keychainLoadOverride: @Sendable () -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>?
     private let keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)?
     private static let refreshBufferMs: Double = 5 * 60 * 1000
@@ -65,12 +82,20 @@ struct ClaudeCredentialLoader {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         keychainService: String = "Claude Code-credentials",
+        securityExecutable: String = "/usr/bin/security",
+        // Long enough to type a password into the Keychain prompt.
+        keychainLookupTimeout: TimeInterval = 30,
+        // Just under the automatic refresh interval, so that refresh isn't skipped.
+        keychainRetryDelay: TimeInterval = 240,
         keychainLoadOverride: @autoclosure @escaping @Sendable () -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue>? = nil,
         keychainSaveOverride: (@Sendable (ClaudeCredentialResult) throws -> Void)? = nil
     ) {
         self.homeDirectory = homeDirectory
         self.environment = environment
         self.keychainService = keychainService
+        self.securityExecutable = securityExecutable
+        self.keychainLookupTimeout = keychainLookupTimeout
+        self.keychainRetryDelay = keychainRetryDelay
         self.keychainLoadOverride = keychainLoadOverride
         self.keychainSaveOverride = keychainSaveOverride
     }
@@ -89,15 +114,12 @@ struct ClaudeCredentialLoader {
             return ClaudeCredentialResolution(credentials: credentials, issue: nil)
         }
 
-        if let credentials = loadFromEnvironment() {
-            return ClaudeCredentialResolution(credentials: credentials, issue: nil)
-        }
-
+        let credentials = loadFromEnvironment()
         switch keychainResult {
         case .success:
-            return ClaudeCredentialResolution(credentials: nil, issue: nil)
+            return ClaudeCredentialResolution(credentials: credentials, issue: nil)
         case .failure(let issue):
-            return ClaudeCredentialResolution(credentials: nil, issue: issue)
+            return ClaudeCredentialResolution(credentials: credentials, issue: issue)
         }
     }
 
@@ -150,13 +172,17 @@ struct ClaudeCredentialLoader {
         if let result = keychainLoadOverride() {
             return result
         }
+        guard !keychainPause.isActive else {
+            return mapKeychainError(.timedOut(""))
+        }
 
+        let start = Date()
         do {
             let output = try ProcessRunner.runSync(
-                executable: "/usr/bin/security",
+                executable: securityExecutable,
                 arguments: ["find-generic-password", "-s", keychainService, "-w"],
                 input: nil,
-                timeout: nil,
+                timeout: keychainLookupTimeout,
                 currentDirectory: nil
             )
 
@@ -170,6 +196,9 @@ struct ClaudeCredentialLoader {
 
             return .success(makeCredentialResult(from: root, source: .keychain))
         } catch let error as ProcessRunnerError {
+            if case .timedOut = error {
+                keychainPause.pause(until: start.addingTimeInterval(keychainRetryDelay))
+            }
             return mapKeychainError(error)
         } catch {
             return .failure(.keychainFailure("Claude Keychain lookup failed: \(error.localizedDescription)"))
@@ -235,7 +264,7 @@ struct ClaudeCredentialLoader {
         }
 
         _ = try ProcessRunner.runSync(
-            executable: "/usr/bin/security",
+            executable: securityExecutable,
             arguments: arguments,
             input: nil,
             timeout: 10,
@@ -296,6 +325,9 @@ struct ClaudeCredentialLoader {
     }
 
     func mapKeychainError(_ error: ProcessRunnerError) -> Result<ClaudeCredentialResult?, ClaudeCredentialLoadIssue> {
+        if case .timedOut = error {
+            return .failure(.keychainFailure("Claude Keychain lookup timed out. Wait a few minutes, refresh, and choose Always Allow if macOS asks for access."))
+        }
         guard case .terminated(_, let output) = error else {
             return .failure(.keychainFailure(error.localizedDescription))
         }

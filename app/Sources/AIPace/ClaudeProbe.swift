@@ -84,6 +84,9 @@ struct ClaudeProbe: Sendable {
                     saveWarning = await unsavedLogin.warning
                     loginRenewalAt = credentialLoader.renewalDate(credentials.oauth)
                     usage = try await usageRequests.fetch(credentials.oauth.accessToken, using: apiClient)
+                } else if shouldRetryAfterAuthenticationError(error), credentials.source == .environment, let issue = resolution.issue {
+                    // The token was only a fallback, so report why the real login couldn't be read.
+                    throw ProcessRunnerError.invalidResponse(issue.message)
                 } else {
                     throw error
                 }
@@ -119,7 +122,14 @@ struct ClaudeProbe: Sendable {
     ) async throws -> ClaudeCredentialResult {
         var renewed = try await apiClient.refreshToken(credentials)
         // The stored login may have changed during the request, such as after logging in again.
-        if let latest = credentialLoader.loadCredentials(), latest.source == stored.source {
+        let resolution = credentialLoader.resolveCredentials()
+        if stored.source == .keychain, resolution.issue != nil {
+            // Saving now could overwrite a newer login, so keep this one for the next fetch.
+            await unsavedLogin.keep(
+                renewed.oauth, replacing: stored, warning: ClaudeCredentialSaveError.keychain.localizedDescription)
+            return renewed
+        }
+        if let latest = resolution.credentials, latest.source == stored.source {
             guard latest.hasSameTokens(as: stored) else {
                 await unsavedLogin.clear()
                 stored = latest
